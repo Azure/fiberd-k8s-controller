@@ -285,6 +285,22 @@ func TestCRDValidation(t *testing.T) {
 			wantErr: "spec.helperImage: Too long",
 		},
 		{
+			name: "runtime hyperlight with endpointMode handoff",
+			mutate: func(t *testing.T, u *unstructured.Unstructured) {
+				setSpecField(t, u, "runtime", "hyperlight")
+				setSpecField(t, u, "helperImage", "ghcr.io/azure/fiberd-helper@sha256:"+strings.Repeat("0", 64))
+				setSpecField(t, u, "endpointMode", "handoff")
+			},
+		},
+		{
+			name: "endpointMode handoff on runtime gvisor",
+			mutate: func(t *testing.T, u *unstructured.Unstructured) {
+				setSpecField(t, u, "runtime", "gvisor")
+				setSpecField(t, u, "endpointMode", "handoff")
+			},
+			wantErr: "endpointMode handoff is not supported on runtime gvisor",
+		},
+		{
 			name:   "a registry zygote with a seal key is accepted",
 			mutate: setZygote(map[string]any{"registry": "ghcr.io/team-a/zygotes", "sealKeySecretName": "team-a-seal"}),
 		},
@@ -370,6 +386,58 @@ func TestCRDValidation(t *testing.T) {
 			}
 			if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("create error = %v, want Invalid naming %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestEndpointModeImmutable(t *testing.T) {
+	cases := []struct {
+		name, before, after string
+		denied              bool
+	}{
+		{name: "implicit direct to handoff", after: "handoff", denied: true},
+		{name: "explicit direct to handoff", before: "direct", after: "handoff", denied: true},
+		{name: "handoff to explicit direct", before: "handoff", after: "direct", denied: true},
+		{name: "handoff to implicit direct", before: "handoff", denied: true},
+		{name: "make direct explicit", after: "direct"},
+		{name: "make direct implicit", before: "direct"},
+		{name: "keep handoff", before: "handoff", after: "handoff"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u := loadSample(t)
+			u.SetName("")
+			u.SetGenerateName("endpoint-mode-")
+			setMode := func(mode string) {
+				if mode == "" {
+					unstructured.RemoveNestedField(u.Object, "spec", "endpointMode")
+				} else {
+					setSpecField(t, u, "endpointMode", mode)
+				}
+			}
+			setMode(tc.before)
+			if err := admin.Create(t.Context(), u); err != nil {
+				t.Fatalf("create grant: %v", err)
+			}
+			t.Cleanup(func() {
+				if err := admin.Delete(testutil.CleanupContext(t), u); client.IgnoreNotFound(err) != nil {
+					t.Errorf("delete grant: %v", err)
+				}
+			})
+			base := u.DeepCopy()
+			setMode(tc.after)
+			setSpecField(t, u, "callerThumbprint", strings.Repeat("A", 43))
+			err := admin.Patch(t.Context(), u, client.MergeFrom(base), client.DryRunAll)
+			if !tc.denied {
+				if err != nil {
+					t.Fatalf("update grant: %v", err)
+				}
+				return
+			}
+			if !apierrors.IsInvalid(err) ||
+				!strings.Contains(err.Error(), "spec.endpointMode") || !strings.Contains(err.Error(), "endpointMode is immutable") {
+				t.Fatalf("update error = %v, want immutable endpointMode rejection", err)
 			}
 		})
 	}

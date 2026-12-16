@@ -534,6 +534,17 @@ func TestServeCallerGrantsChoosesPods(t *testing.T) {
 			e.l.replicaSet.OwnerReferences[0].UID = "other-deployment-uid"
 		}},
 		{name: "an old revision is included", edit: func(e *callerEnv) { stale(e.l) }, want: []string{podName}},
+		{name: "only handoff Pods are returned during a rollout to handoff", edit: func(e *callerEnv) {
+			e.l.grant.Spec.EndpointMode = v1alpha1.EndpointModeHandoff
+			stale(e.l)
+			pod := callerPod(e.l, e.l.replicaSet, "fiberd-web-handoff", podB, "10.1.0.2", testStart)
+			pod.Spec.Containers = []corev1.Container{{Name: podtemplate.ContainerName, Args: []string{"-handoff-listen=:8485"}}}
+			e.extra = []client.Object{pod}
+		}, want: []string{"fiberd-web-handoff"}},
+		{name: "an old handoff Pod is omitted during a rollout to direct", edit: func(e *callerEnv) {
+			stale(e.l)
+			e.l.pod.Spec.Containers = []corev1.Container{{Name: podtemplate.ContainerName, Args: []string{"-handoff-listen=:8485"}}}
+		}},
 		{name: "an audience names one Pod", edit: func(e *callerEnv) {
 			many(e, 2)
 			e.body = `{"namespace":"` + podNamespace + `","name":"web","audience":"` + podName + `"}`

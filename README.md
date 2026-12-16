@@ -62,6 +62,12 @@ A CapacityGrant's zygote is either a command in the image or an artifact fiberd 
 
 Either zygote may name a Secret in the grant's namespace whose `seal-key.json` key holds the tenant's seal key, which seals the grant's deltas and opens sealed artifacts. Each namespace keeps its own key. These fields replace the `-registry` and `-delta-seal-key` args, which a tenant can no longer set.
 
+A grant may also set `spec.endpointMode: handoff` so fiberd listens on port 8485 and routes caller TLS sockets by server name (terminated in the fiber on `proc` and `runc`, or in the host helper outside guest memory on `hyperlight`, which needs a fiberd image with [Azure/fiberd#133](https://github.com/Azure/fiberd/pull/133) and a helper advertising `handoff`). fiberd stores its generated key in the Pod's state volume. The key survives container restarts, but replacement Pods have distinct TLS identities.
+
+The effective `endpointMode` cannot change after creation. Unset and `direct` are equivalent. To switch modes, create another grant and move callers once it is ready. Parked sessions do not carry over.
+
+On `proc` and `runc`, HANDOFF cannot be combined with registry mobility (`-delta-registry`). The restored Fiber retains its original TLS key, which would not match the key derived for a replacement Pod.
+
 ```yaml
 spec:
   zygote:

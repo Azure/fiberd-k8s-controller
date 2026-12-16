@@ -16,6 +16,7 @@ These decisions are closed. State them as facts. A change to one changes this pa
 - Status holds `observedGeneration`, the `Ready` and `Progressing` conditions, and `resolvedImage`. Nothing per Pod goes in status.
 - `spec.callerThumbprint` is the RFC 7638 thumbprint of the caller's public key. A grant has one caller identity.
 - `spec.runtime` is required and has no default.
+- `spec.endpointMode` is optional (`direct` or `handoff`, unset means `direct`). The effective mode is immutable. Runtime `gvisor` does not support `handoff`.
 
 ## GrantPolicy
 
