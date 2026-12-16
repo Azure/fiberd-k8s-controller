@@ -138,6 +138,36 @@ func TestGrantFromSpec(t *testing.T) {
 			want:   func(g *core.Grant) { g.Policy.Isolation = core.Untrusted },
 		},
 		{
+			name: "explicit direct endpoint mode maps to direct",
+			mutate: func(cg *v1alpha1.CapacityGrant) {
+				cg.Spec.EndpointMode = v1alpha1.EndpointModeDirect
+			},
+			want: func(g *core.Grant) { g.Policy.EndpointMode = core.EndpointDirect },
+		},
+		{
+			name: "handoff endpoint mode on hyperlight maps to handoff",
+			mutate: func(cg *v1alpha1.CapacityGrant) {
+				cg.Spec.Runtime = v1alpha1.RuntimeHyperlight
+				cg.Spec.EndpointMode = v1alpha1.EndpointModeHandoff
+			},
+			want: func(g *core.Grant) {
+				g.Policy.Isolation = core.Untrusted
+				g.Policy.EndpointMode = core.EndpointHandoff
+			},
+		},
+		{
+			name: "handoff endpoint mode on proc maps to handoff",
+			mutate: func(cg *v1alpha1.CapacityGrant) {
+				cg.Spec.Runtime = v1alpha1.RuntimeProc
+				cg.Spec.EndpointMode = v1alpha1.EndpointModeHandoff
+			},
+			exception: true,
+			want: func(g *core.Grant) {
+				g.Policy.Isolation = core.Trusted
+				g.Policy.EndpointMode = core.EndpointHandoff
+			},
+		},
+		{
 			name:   "max and warm carried",
 			mutate: func(cg *v1alpha1.CapacityGrant) { cg.Spec.Fibers = v1alpha1.FiberBudget{Max: 64, Warm: 64} },
 			want:   func(g *core.Grant) { g.FiberMax, g.FiberWarm = 64, 64 },
@@ -306,6 +336,22 @@ func TestGrantFromSpecMappingErrors(t *testing.T) {
 			name:    "fractional writeBudget",
 			mutate:  func(cg *v1alpha1.CapacityGrant) { cg.Spec.WriteBudget = quantity("1.5") },
 			wantErr: []string{"spec.writeBudget: Invalid value"},
+		},
+		{
+			name: "unknown endpointMode",
+			mutate: func(cg *v1alpha1.CapacityGrant) {
+				cg.Spec.Runtime = v1alpha1.RuntimeHyperlight
+				cg.Spec.EndpointMode = "proxy"
+			},
+			wantErr: []string{"spec.endpointMode: Unsupported value"},
+		},
+		{
+			name: "handoff on gvisor",
+			mutate: func(cg *v1alpha1.CapacityGrant) {
+				cg.Spec.Runtime = v1alpha1.RuntimeGvisor
+				cg.Spec.EndpointMode = v1alpha1.EndpointModeHandoff
+			},
+			wantErr: []string{"spec.endpointMode: Forbidden: endpointMode handoff is not supported on runtime gvisor"},
 		},
 		{
 			name:    "milli writeBudget",

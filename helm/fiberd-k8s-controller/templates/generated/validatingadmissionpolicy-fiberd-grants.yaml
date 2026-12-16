@@ -193,7 +193,7 @@ spec:
       r || p.startsWith(r + '/')))
     name: outsidePaths
   - expression: '[''fiberd-state'', ''fiberd-grants'', ''fiberd-tls'', ''fiberd-grant-token'',
-      ''fiberd-helper'', ''fiberd-seal-key'']'
+      ''fiberd-helper'', ''fiberd-seal-key'', ''fiberd-handoff-key'']'
     name: ownedVolumes
   - expression: |-
       variables.volumes.map(v, v.name)

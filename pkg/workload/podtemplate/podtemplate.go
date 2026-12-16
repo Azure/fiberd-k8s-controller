@@ -53,6 +53,12 @@ const (
 	// PortNameGRPC names PortGRPC on the container.
 	PortNameGRPC = "grpc"
 
+	// PortHandoff is the port fiberd serves caller connections on for handoff grants.
+	PortHandoff int32 = 8485
+
+	// PortNameHandoff names PortHandoff on the container.
+	PortNameHandoff = "handoff"
+
 	stateVolume     = "fiberd-state"
 	stateDir        = "/var/lib/fiberd"
 	grantsVolume    = "fiberd-grants"
@@ -68,6 +74,10 @@ const (
 	grantTokenDir    = "/var/run/secrets/fiberd.io/grant"
 	grantTokenPath   = "token"
 	grantTokenFile   = grantTokenDir + "/" + grantTokenPath
+
+	handoffKeyVolume = "fiberd-handoff-key"
+	handoffKeyDir    = "/var/run/secrets/fiberd.io/handoff-key"
+	handoffKeyFile   = handoffKeyDir + "/" + v1alpha1.HandoffKeySecretKey
 
 	// grantTokenSeconds is the shortest life the API server allows. The
 	// kubelet refreshes the token well before then, and fiberd rereads the
@@ -142,9 +152,11 @@ const EnvNamePattern = `^FIBERD_TENANT_[A-Z0-9_]+$`
 
 var envNamePattern = regexp.MustCompile(EnvNamePattern)
 
+var secretNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+
 // ownedVolumes are the overlay's volumes. A test keeps them equal to the
 // policy's ownedVolumes.
-var ownedVolumes = []string{stateVolume, grantsVolume, tlsVolume, grantTokenVolume, helperVolume, sealKeyVolume}
+var ownedVolumes = []string{stateVolume, grantsVolume, tlsVolume, grantTokenVolume, helperVolume, sealKeyVolume, handoffKeyVolume}
 
 // mountRoots are the only directories a tenant may mount in, for config
 // files, data volumes and Secrets. fiberd's images ship nothing there and the
@@ -200,7 +212,9 @@ func Build(cg *v1alpha1.CapacityGrant, image, serviceName string, opts Options) 
 	if len(errs) == 0 {
 		errs = append(errs, checkHelperImage(specPath.Child("helperImage"), rt, cg.Spec.HelperImage)...)
 		errs = append(errs, checkSealKey(specPath.Child("zygote", "sealKeySecretName"), rt, cg.Spec.Zygote)...)
+		errs = append(errs, checkEndpointMode(specPath.Child("endpointMode"), rt, cg.Spec.EndpointMode)...)
 	}
+	errs = append(errs, checkHandoffKey(specPath.Child("handoffKeySecretName"), cg.Spec.EndpointMode, cg.Spec.HandoffKeySecretName)...)
 	zArgs, zErrs := zygoteArgs(specPath.Child("zygote"), cg.Spec.Zygote)
 	errs = append(errs, zErrs...)
 	errs = append(errs, checkShape(podPath, &tmpl.Spec)...)
@@ -217,7 +231,7 @@ func Build(cg *v1alpha1.CapacityGrant, image, serviceName string, opts Options) 
 	errs = append(errs, checkArgs(cPath.Child("args"), c.Args)...)
 	errs = append(errs, checkVolumes(podPath, &tmpl.Spec)...)
 	errs = append(errs, checkEnv(cPath.Child("env"), c.Env)...)
-	errs = append(errs, checkPorts(cPath.Child("ports"), c.Ports)...)
+	errs = append(errs, checkPorts(cPath.Child("ports"), cg.Spec.EndpointMode, c.Ports)...)
 	errs = append(errs, checkProbes(cPath, c)...)
 	device := hyperlightDevice(rt, opts.HyperlightDeviceResource)
 	errs = append(errs, checkDevice(cPath.Child("resources"), c.Resources, device)...)
@@ -238,8 +252,11 @@ func Build(cg *v1alpha1.CapacityGrant, image, serviceName string, opts Options) 
 	c.Image = image
 	c.Env = append(c.Env, podEnv()...)
 	c.Env = append(c.Env, caEnv())
-	c.Args = append(c.Args, controllerArgs(rt, zArgs, opts)...)
+	c.Args = append(c.Args, controllerArgs(rt, cg.Spec.EndpointMode, cg.Spec.HandoffKeySecretName, zArgs, opts)...)
 	c.Ports = append(c.Ports, corev1.ContainerPort{Name: PortNameGRPC, ContainerPort: PortGRPC, Protocol: corev1.ProtocolTCP})
+	if cg.Spec.EndpointMode == v1alpha1.EndpointModeHandoff {
+		c.Ports = append(c.Ports, corev1.ContainerPort{Name: PortNameHandoff, ContainerPort: PortHandoff, Protocol: corev1.ProtocolTCP})
+	}
 	c.VolumeMounts = append(c.VolumeMounts,
 		corev1.VolumeMount{Name: stateVolume, MountPath: stateDir},
 		corev1.VolumeMount{Name: grantsVolume, MountPath: grantsDir},
@@ -248,6 +265,9 @@ func Build(cg *v1alpha1.CapacityGrant, image, serviceName string, opts Options) 
 	)
 	if cg.Spec.Zygote.SealKeySecretName != "" {
 		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: sealKeyVolume, MountPath: sealKeyDir, ReadOnly: true})
+	}
+	if cg.Spec.HandoffKeySecretName != "" {
+		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: handoffKeyVolume, MountPath: handoffKeyDir, ReadOnly: true})
 	}
 	setProbes(c)
 	c.Resources = resources
@@ -271,6 +291,38 @@ func checkRuntime(fld *field.Path, rt v1alpha1.Runtime) field.ErrorList {
 	return field.ErrorList{field.NotSupported(fld, rt, []v1alpha1.Runtime{
 		v1alpha1.RuntimeProc, v1alpha1.RuntimeRunc, v1alpha1.RuntimeGvisor, v1alpha1.RuntimeHyperlight,
 	})}
+}
+
+// checkEndpointMode refuses an unknown endpoint mode or handoff on gVisor,
+// in the same words as issuer.GrantFromSpec.
+func checkEndpointMode(fld *field.Path, rt v1alpha1.Runtime, m v1alpha1.EndpointMode) field.ErrorList {
+	switch m {
+	case "", v1alpha1.EndpointModeDirect:
+		return nil
+	case v1alpha1.EndpointModeHandoff:
+		if rt == v1alpha1.RuntimeGvisor {
+			return field.ErrorList{field.Forbidden(fld, "endpointMode handoff is not supported on runtime gvisor")}
+		}
+		return nil
+	}
+	return field.ErrorList{field.NotSupported(fld, m, []v1alpha1.EndpointMode{
+		v1alpha1.EndpointModeDirect, v1alpha1.EndpointModeHandoff,
+	})}
+}
+
+// checkHandoffKey refuses a handoff key Secret outside handoff mode, or a
+// Secret name that is not a DNS-1123 subdomain.
+func checkHandoffKey(fld *field.Path, m v1alpha1.EndpointMode, name string) field.ErrorList {
+	if name == "" {
+		return nil
+	}
+	if m != v1alpha1.EndpointModeHandoff {
+		return field.ErrorList{field.Forbidden(fld, "handoffKeySecretName is allowed only when endpointMode is handoff")}
+	}
+	if len(name) > 253 || !secretNamePattern.MatchString(name) {
+		return field.ErrorList{field.Invalid(fld, name, "must be a valid Secret name")}
+	}
+	return nil
 }
 
 // checkShape repeats the CRD's validation rules on the pod spec. The API
@@ -409,14 +461,16 @@ func checkReservedKeys(fld *field.Path, keys map[string]string) field.ErrorList 
 }
 
 // checkPorts refuses a tenant port that takes the name or number of
-// fiberd's gRPC port.
-func checkPorts(fld *field.Path, ports []corev1.ContainerPort) field.ErrorList {
+// fiberd's gRPC port, or of fiberd's handoff port on a handoff grant.
+func checkPorts(fld *field.Path, mode v1alpha1.EndpointMode, ports []corev1.ContainerPort) field.ErrorList {
 	var errs field.ErrorList
+	handoff := mode == v1alpha1.EndpointModeHandoff
 	for i, p := range ports {
-		if p.Name == PortNameGRPC {
+		if p.Name == PortNameGRPC || (handoff && p.Name == PortNameHandoff) {
 			errs = append(errs, field.Duplicate(fld.Index(i).Child("name"), p.Name))
 		}
-		if p.ContainerPort == PortGRPC && (p.Protocol == "" || p.Protocol == corev1.ProtocolTCP) {
+		tcp := p.Protocol == "" || p.Protocol == corev1.ProtocolTCP
+		if tcp && (p.ContainerPort == PortGRPC || (handoff && p.ContainerPort == PortHandoff)) {
 			errs = append(errs, field.Duplicate(fld.Index(i).Child("containerPort"), p.ContainerPort))
 		}
 	}
@@ -571,6 +625,13 @@ func addVolumes(spec *corev1.PodSpec, cg *v1alpha1.CapacityGrant, serviceName, i
 		spec.Volumes = append(spec.Volumes, corev1.Volume{Name: sealKeyVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 			SecretName:  name,
 			Items:       []corev1.KeyToPath{{Key: v1alpha1.SealKeySecretKey, Path: v1alpha1.SealKeySecretKey}},
+			DefaultMode: ptr.To[int32](0o400),
+		}}})
+	}
+	if name := cg.Spec.HandoffKeySecretName; name != "" {
+		spec.Volumes = append(spec.Volumes, corev1.Volume{Name: handoffKeyVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName:  name,
+			Items:       []corev1.KeyToPath{{Key: v1alpha1.HandoffKeySecretKey, Path: v1alpha1.HandoffKeySecretKey}},
 			DefaultMode: ptr.To[int32](0o400),
 		}}})
 	}

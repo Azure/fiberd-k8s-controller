@@ -43,7 +43,7 @@ const (
 // The kubelet expands $(VAR) in args. Values that come from the grant or
 // the options are escaped so fiberd sees them as written. -node-id is the
 // one value meant to expand.
-func controllerArgs(rt v1alpha1.Runtime, zygoteArgs []string, opts Options) []string {
+func controllerArgs(rt v1alpha1.Runtime, mode v1alpha1.EndpointMode, handoffKeySecret string, zygoteArgs []string, opts Options) []string {
 	args := []string{
 		"-home=" + fiberdHome,
 		"-verifier=jwks",
@@ -63,6 +63,14 @@ func controllerArgs(rt v1alpha1.Runtime, zygoteArgs []string, opts Options) []st
 		"-client-ca=" + caFile,
 	}
 	args = append(args, zygoteArgs...)
+	if mode == v1alpha1.EndpointModeHandoff {
+		args = append(args, "-handoff-listen=:"+strconv.Itoa(int(PortHandoff)))
+		if handoffKeySecret != "" {
+			// proc fibers run as fiberd's uid, so hiding the directory keeps
+			// the tenant's handoff key from them.
+			args = append(args, "-handoff-key="+handoffKeyFile, "-fiber-hide="+handoffKeyDir)
+		}
+	}
 	switch rt {
 	case v1alpha1.RuntimeRunc:
 		args = append(args, "-runc-rootfs="+rootfsDir)

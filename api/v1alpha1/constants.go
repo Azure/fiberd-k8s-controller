@@ -54,6 +54,10 @@ const (
 	// holds the tenant's 32-byte symmetric seal key as a JWK.
 	SealKeySecretKey = "seal-key.json"
 
+	// HandoffKeySecretKey is the data key of the Secret spec.handoffKeySecretName names. It
+	// holds the 32-byte symmetric JWK that handoff grants' TLS keys are derived from.
+	HandoffKeySecretKey = "handoff-key.json"
+
 	// ConditionProgressing reports whether the grant Pods are being rolled out.
 	ConditionProgressing = "Progressing"
 

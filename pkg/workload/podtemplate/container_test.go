@@ -134,6 +134,27 @@ func TestBuildArgs(t *testing.T) {
 				"-hyperlight-helper=/var/run/fiberd/helper/helper"),
 		},
 		{
+			name: "handoff opens the handoff listener",
+			mods: []func(*v1alpha1.CapacityGrant){func(cg *v1alpha1.CapacityGrant) {
+				setRuntime(cg, v1alpha1.RuntimeHyperlight)
+				cg.Spec.EndpointMode = v1alpha1.EndpointModeHandoff
+			}},
+			want: append(withArg(wantProcArgs(), "-runtime=", "-runtime=hyperlight"),
+				"-handoff-listen=:8485",
+				"-hyperlight-helper=/var/run/fiberd/helper/helper"),
+		},
+		{
+			name: "handoff with a key Secret mounts and hides its directory",
+			mods: []func(*v1alpha1.CapacityGrant){func(cg *v1alpha1.CapacityGrant) {
+				cg.Spec.EndpointMode = v1alpha1.EndpointModeHandoff
+				cg.Spec.HandoffKeySecretName = "team-a-handoff"
+			}},
+			want: append(wantProcArgs(),
+				"-handoff-listen=:8485",
+				"-handoff-key=/var/run/secrets/fiberd.io/handoff-key/handoff-key.json",
+				"-fiber-hide=/var/run/secrets/fiberd.io/handoff-key"),
+		},
+		{
 			name: "dollar signs from the grant and options are escaped",
 			mods: []func(*v1alpha1.CapacityGrant){func(cg *v1alpha1.CapacityGrant) {
 				cg.Spec.Zygote.Command = []string{"/app/zygote", "$(HOME)"}
@@ -213,10 +234,14 @@ func TestBuildArgsParseInFiberd(t *testing.T) {
 		wantRegistry string
 		wantDeltas   string
 		// registry and sealKey replace the command with a registry zygote.
-		registry    string
-		sealKey     string
-		wantSealKey string
-		wantHide    string
+		registry          string
+		sealKey           string
+		endpointMode      v1alpha1.EndpointMode
+		handoffKey        string
+		wantSealKey       string
+		wantHandoffListen string
+		wantHandoffKey    string
+		wantHide          string
 	}{
 		{
 			name:         "proc",
@@ -278,6 +303,21 @@ func TestBuildArgsParseInFiberd(t *testing.T) {
 			wantSealKey:  "/var/run/secrets/fiberd.io/seal-key/seal-key.json",
 			wantHide:     "/var/run/secrets/fiberd.io/seal-key",
 		},
+		{
+			name:              "hyperlight handoff with both seal and handoff keys",
+			runtime:           v1alpha1.RuntimeHyperlight,
+			registry:          "ghcr.io/team-a/zygotes",
+			sealKey:           "team-a-seal",
+			endpointMode:      v1alpha1.EndpointModeHandoff,
+			handoffKey:        "team-a-handoff",
+			wantRuntime:       "hyperlight",
+			wantHelper:        "/var/run/fiberd/helper/helper",
+			wantRegistry:      "ghcr.io/team-a/zygotes",
+			wantSealKey:       "/var/run/secrets/fiberd.io/seal-key/seal-key.json",
+			wantHandoffListen: ":8485",
+			wantHandoffKey:    "/var/run/secrets/fiberd.io/handoff-key/handoff-key.json",
+			wantHide:          "/var/run/secrets/fiberd.io/seal-key,/var/run/secrets/fiberd.io/handoff-key",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -286,6 +326,8 @@ func TestBuildArgsParseInFiberd(t *testing.T) {
 				cg.Spec.Zygote.Command = tc.command
 				cg.Spec.Zygote.Registry = tc.registry
 				cg.Spec.Zygote.SealKeySecretName = tc.sealKey
+				cg.Spec.EndpointMode = tc.endpointMode
+				cg.Spec.HandoffKeySecretName = tc.handoffKey
 				container(cg).Args = tc.tenantArgs
 			})
 			tmpl := mustBuild(t, cg, testOptions())
@@ -333,6 +375,8 @@ func TestBuildArgsParseInFiberd(t *testing.T) {
 				{"registry", cfg.Registry.Templates, tc.wantRegistry},
 				{"delta-registry", cfg.Registry.Deltas, tc.wantDeltas},
 				{"delta-seal-key", cfg.Registry.Keys.Seal, tc.wantSealKey},
+				{"handoff-listen", cfg.Handoff.Listen, tc.wantHandoffListen},
+				{"handoff-key", cfg.Handoff.Key, tc.wantHandoffKey},
 				{"fiber-hide", strings.Join(cfg.Runtime.FiberHide, ","), tc.wantHide},
 				{"tls-cert", cfg.API.TLS.Cert, "/var/run/fiberd/tls/tls.crt"},
 				{"tls-key", cfg.API.TLS.Key, "/var/run/fiberd/tls/tls.key"},

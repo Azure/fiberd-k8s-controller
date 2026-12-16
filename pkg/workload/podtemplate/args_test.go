@@ -37,6 +37,8 @@ func TestCheckArgs(t *testing.T) {
 		{name: "controller flag later in the list", args: []string{"-delta-registry=r", "-runc-rootfs=/"}, wantErr: "args[1]"},
 		{name: "zygote registry", args: []string{"-registry=example.com/zygotes"}, wantErr: "-registry is not a flag a tenant may set"},
 		{name: "seal key", args: []string{"--delta-seal-key=/k"}, wantErr: "-delta-seal-key is not a flag a tenant may set"},
+		{name: "handoff listen", args: []string{"-handoff-listen=:8485"}, wantErr: "-handoff-listen is not a flag a tenant may set"},
+		{name: "handoff key", args: []string{"--handoff-key=/k"}, wantErr: "-handoff-key is not a flag a tenant may set"},
 		{name: "template for the grant's digest", args: []string{"-template=sha256:" + strings.Repeat("ab", 32) + "=/bin/sh"}, wantErr: "-template is not a flag a tenant may set"},
 		{name: "template for the default key", args: []string{"--template=default=/bin/sh"}, wantErr: "-template is not a flag a tenant may set"},
 		{name: "operator flag", args: []string{"-userns-pool=0:65536"}, wantErr: "-userns-pool is not a flag a tenant may set"},
@@ -176,14 +178,17 @@ func TestTenantBoolFlagsMatchFiberd(t *testing.T) {
 // of the flags the controller sets, the zygote's included.
 func TestControllerArgsAreNotTenantFlags(t *testing.T) {
 	cases := []struct {
-		name    string
-		runtime v1alpha1.Runtime
-		zygote  []string
+		name       string
+		runtime    v1alpha1.Runtime
+		mode       v1alpha1.EndpointMode
+		handoffKey string
+		zygote     []string
 	}{
 		{name: "proc", runtime: v1alpha1.RuntimeProc},
 		{name: "runc", runtime: v1alpha1.RuntimeRunc},
 		{name: "gvisor", runtime: v1alpha1.RuntimeGvisor},
 		{name: "hyperlight", runtime: v1alpha1.RuntimeHyperlight},
+		{name: "hyperlight handoff with key", runtime: v1alpha1.RuntimeHyperlight, mode: v1alpha1.EndpointModeHandoff, handoffKey: "team-a-handoff"},
 		{name: "registry zygote with a seal key", runtime: v1alpha1.RuntimeProc, zygote: []string{"-registry=r", "-delta-seal-key=/k", "-fiber-hide=/d"}},
 		{name: "hyperlight registry zygote with a seal key", runtime: v1alpha1.RuntimeHyperlight, zygote: []string{"-registry=r", "-delta-seal-key=/k", "-fiber-hide=/d"}},
 	}
@@ -193,7 +198,7 @@ func TestControllerArgsAreNotTenantFlags(t *testing.T) {
 			if zygote == nil {
 				zygote = []string{"-template=d=/z"}
 			}
-			for _, arg := range controllerArgs(tc.runtime, zygote, Options{}.withDefaults()) {
+			for _, arg := range controllerArgs(tc.runtime, tc.mode, tc.handoffKey, zygote, Options{}.withDefaults()) {
 				name, _, _ := strings.Cut(strings.TrimPrefix(arg, "-"), "=")
 				if tenantFlags[name] {
 					t.Errorf("the controller sets -%s, but checkArgs lets a tenant set it too", name)

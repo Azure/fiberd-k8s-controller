@@ -51,6 +51,8 @@ A CapacityGrant's zygote is either a command in the image or an artifact fiberd 
 
 Either zygote may name a Secret in the grant's namespace whose `seal-key.json` key holds the tenant's seal key, which seals the grant's deltas and opens sealed artifacts. Each namespace keeps its own key. These fields replace the `-registry` and `-delta-seal-key` args, which a tenant can no longer set.
 
+A grant may also set `spec.endpointMode: handoff` so fiberd listens on port 8485 and routes caller TLS sockets by server name (terminated in the fiber on `proc` and `runc`, or in the host helper outside guest memory on `hyperlight`, which needs a fiberd image with [Azure/fiberd#133](https://github.com/Azure/fiberd/pull/133) and a helper advertising `handoff`), with optional `spec.handoffKeySecretName` (`handoff-key.json`) when homes or replacement Pods share one derived server key across parked sessions (when unset, each Pod generates its own key in its emptyDir state volume).
+
 ```yaml
 spec:
   zygote:
