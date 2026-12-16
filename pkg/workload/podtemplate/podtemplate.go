@@ -40,6 +40,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/Azure/fiberd-k8s-controller/api/v1alpha1"
+	"github.com/Azure/fiberd/pkg/endpoint"
 )
 
 // The fiberd container and what the overlay adds to the Pod.
@@ -212,7 +213,7 @@ func Build(cg *v1alpha1.CapacityGrant, image, serviceName string, opts Options) 
 	if len(errs) == 0 {
 		errs = append(errs, checkHelperImage(specPath.Child("helperImage"), rt, cg.Spec.HelperImage)...)
 		errs = append(errs, checkSealKey(specPath.Child("zygote", "sealKeySecretName"), rt, cg.Spec.Zygote)...)
-		errs = append(errs, checkEndpointMode(specPath.Child("endpointMode"), rt, cg.Spec.EndpointMode)...)
+		errs = append(errs, checkEndpointMode(specPath.Child("endpointMode"), rt, cg.Spec.EndpointMode, opts.EndpointFamily)...)
 	}
 	errs = append(errs, checkHandoffKey(specPath.Child("handoffKeySecretName"), cg.Spec.EndpointMode, cg.Spec.HandoffKeySecretName)...)
 	zArgs, zErrs := zygoteArgs(specPath.Child("zygote"), cg.Spec.Zygote)
@@ -293,15 +294,19 @@ func checkRuntime(fld *field.Path, rt v1alpha1.Runtime) field.ErrorList {
 	})}
 }
 
-// checkEndpointMode refuses an unknown endpoint mode or handoff on gVisor,
-// in the same words as issuer.GrantFromSpec.
-func checkEndpointMode(fld *field.Path, rt v1alpha1.Runtime, m v1alpha1.EndpointMode) field.ErrorList {
+// checkEndpointMode refuses an unknown endpoint mode, handoff on gVisor, or
+// handoff when the controller's endpoint family is unix (where fiberd skips
+// Pod-IP discovery and would advertise 127.0.0.1:8485 to remote callers).
+func checkEndpointMode(fld *field.Path, rt v1alpha1.Runtime, m v1alpha1.EndpointMode, family endpoint.Family) field.ErrorList {
 	switch m {
 	case "", v1alpha1.EndpointModeDirect:
 		return nil
 	case v1alpha1.EndpointModeHandoff:
 		if rt == v1alpha1.RuntimeGvisor {
 			return field.ErrorList{field.Forbidden(fld, "endpointMode handoff is not supported on runtime gvisor")}
+		}
+		if family == endpoint.Unix {
+			return field.ErrorList{field.Forbidden(fld, "endpointMode handoff requires endpoint family inet4 or inet6, got unix")}
 		}
 		return nil
 	}

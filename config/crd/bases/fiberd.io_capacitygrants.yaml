@@ -95,12 +95,13 @@ spec:
                 description: |-
                   handoffKeySecretName names a Secret in the grant's namespace that holds the 32-byte
                   symmetric JWK handoff grants' TLS keys are derived from, under the key handoff-key.json.
-                  It is allowed only when endpointMode is handoff. Homes that move parked sessions between
-                  them share it so a resumed fiber keeps the same server key. When unset on a handoff
-                  grant, fiberd generates a key of its own in its emptyDir state directory for each Pod,
-                  so resuming a parked session on a replacement Pod needs handoffKeySecretName. The file
-                  is mounted for root alone, so a fiberd container with a non-root runAsUser also needs
-                  fsGroup in the Pod's securityContext.
+                  It is allowed only when endpointMode is handoff. When unset on a handoff grant, fiberd
+                  generates a key of its own in its emptyDir state directory for each Pod; setting
+                  handoffKeySecretName supplies operator-managed key material that persists across fiberd
+                  container restarts on the same Pod. Because each Pod's grant UID is its Pod UID and
+                  fiberd derives server keys from both the master key and grant UID, replacement Pods
+                  still derive distinct server keys. The file is mounted for root alone, so a fiberd
+                  container with a non-root runAsUser also needs fsGroup in the Pod's securityContext.
                 maxLength: 253
                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                 type: string

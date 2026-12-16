@@ -14,6 +14,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/Azure/fiberd-k8s-controller/api/v1alpha1"
+	"github.com/Azure/fiberd/pkg/endpoint"
 )
 
 func TestBuildMetadata(t *testing.T) {
@@ -1166,6 +1167,14 @@ func TestBuildErrors(t *testing.T) {
 				cg.Spec.EndpointMode = v1alpha1.EndpointModeHandoff
 			},
 			wantErr: "spec.endpointMode: Forbidden: endpointMode handoff is not supported on runtime gvisor",
+		},
+		{
+			name: "handoff with unix endpoint family",
+			mod: func(cg *v1alpha1.CapacityGrant) {
+				cg.Spec.EndpointMode = v1alpha1.EndpointModeHandoff
+			},
+			opts:    func(o *Options) { o.EndpointFamily = endpoint.Unix },
+			wantErr: "spec.endpointMode: Forbidden: endpointMode handoff requires endpoint family inet4 or inet6, got unix",
 		},
 		{
 			name:    "unknown endpoint mode",
