@@ -1161,6 +1161,24 @@ func TestBuildErrors(t *testing.T) {
 			wantErr: "spec.podTemplate.spec.containers[0].ports[0].containerPort",
 		},
 		{
+			name: "proc handoff with registry mobility",
+			mod: func(cg *v1alpha1.CapacityGrant) {
+				cg.Spec.Runtime = v1alpha1.RuntimeProc
+				cg.Spec.EndpointMode = v1alpha1.EndpointModeHandoff
+				container(cg).Args = []string{"--delta-registry=example.com/deltas"}
+			},
+			wantErr: "registry mobility is not supported with handoff on proc",
+		},
+		{
+			name: "runc handoff with registry mobility",
+			mod: func(cg *v1alpha1.CapacityGrant) {
+				cg.Spec.Runtime = v1alpha1.RuntimeRunc
+				cg.Spec.EndpointMode = v1alpha1.EndpointModeHandoff
+				container(cg).Args = []string{"-delta-registry=example.com/deltas"}
+			},
+			wantErr: "registry mobility is not supported with handoff on runc",
+		},
+		{
 			name: "handoff on gvisor",
 			mod: func(cg *v1alpha1.CapacityGrant) {
 				cg.Spec.Runtime = v1alpha1.RuntimeGvisor

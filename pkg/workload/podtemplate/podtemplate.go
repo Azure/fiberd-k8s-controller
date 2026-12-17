@@ -230,6 +230,11 @@ func Build(cg *v1alpha1.CapacityGrant, image, serviceName string, opts Options) 
 	cPath := podPath.Child("containers").Index(0)
 	c := &tmpl.Spec.Containers[0]
 	errs = append(errs, checkArgs(cPath.Child("args"), c.Args)...)
+	if cg.Spec.EndpointMode == v1alpha1.EndpointModeHandoff && (rt == v1alpha1.RuntimeProc || rt == v1alpha1.RuntimeRunc) {
+		if i, registry := lastFlag(c.Args, "delta-registry"); registry != "" {
+			errs = append(errs, field.Forbidden(cPath.Child("args").Index(i), "registry mobility is not supported with handoff on "+string(rt)))
+		}
+	}
 	errs = append(errs, checkVolumes(podPath, &tmpl.Spec)...)
 	errs = append(errs, checkEnv(cPath.Child("env"), c.Env)...)
 	errs = append(errs, checkPorts(cPath.Child("ports"), cg.Spec.EndpointMode, c.Ports)...)
