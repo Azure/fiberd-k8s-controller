@@ -703,6 +703,22 @@ func TestBuildDevice(t *testing.T) {
 	}
 }
 
+func TestBuildRejectsHostPortWithHostIP(t *testing.T) {
+	cg := testGrant()
+	container(cg).Ports = []corev1.ContainerPort{{ContainerPort: 9000, HostPort: 9000, HostIP: "192.0.2.1"}}
+
+	_, err := Build(cg, testImage, testServiceName, testOptions())
+	if err == nil {
+		t.Fatal("Build accepted a host port with a host IP")
+	}
+	for _, field := range []string{"hostPort", "hostIP"} {
+		want := "spec.podTemplate.spec.containers[0].ports[0]." + field + ": Forbidden"
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Build error = %q, want it to hold %q", err, want)
+		}
+	}
+}
+
 func TestBuildErrors(t *testing.T) {
 	type grantMod = func(*v1alpha1.CapacityGrant)
 	podMod := func(f func(*corev1.PodSpec)) grantMod {
@@ -1110,6 +1126,20 @@ func TestBuildErrors(t *testing.T) {
 			name:    "port 8484",
 			mod:     ctrMod(func(c *corev1.Container) { c.Ports = []corev1.ContainerPort{{Name: "api", ContainerPort: 8484}} }),
 			wantErr: "spec.podTemplate.spec.containers[0].ports[0].containerPort",
+		},
+		{
+			name: "host port in a later entry",
+			mod: ctrMod(func(c *corev1.Container) {
+				c.Ports = []corev1.ContainerPort{{ContainerPort: 9000}, {ContainerPort: 9001, HostPort: 9001}}
+			}),
+			wantErr: "spec.podTemplate.spec.containers[0].ports[1].hostPort: Forbidden",
+		},
+		{
+			name: "host IP without a host port",
+			mod: ctrMod(func(c *corev1.Container) {
+				c.Ports = []corev1.ContainerPort{{ContainerPort: 9000, HostIP: "192.0.2.1"}}
+			}),
+			wantErr: "spec.podTemplate.spec.containers[0].ports[0].hostIP: Forbidden",
 		},
 		{
 			name: "owned arg",

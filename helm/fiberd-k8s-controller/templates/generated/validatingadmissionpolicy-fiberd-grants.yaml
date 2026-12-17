@@ -80,6 +80,12 @@ spec:
     message: a podTemplate env name must match ^FIBERD_TENANT_[A-Z0-9_]+$
     messageExpression: '''env '' + variables.outsideEnv[0] + '' must match '' + variables.envNamePattern'
     reason: Forbidden
+  - expression: '!has(variables.container.ports) || variables.container.ports.all(p,
+      (!has(p.hostPort) || p.hostPort == 0) && (!has(p.hostIP) || p.hostIP.size()
+      == 0))'
+    message: podTemplate container ports must not set a nonzero hostPort or nonempty
+      hostIP
+    reason: Forbidden
   - expression: '!variables.templateKeys.exists(k, k.contains(''.fiberd.io/'') ||
       variables.reservedKeyPrefixes.exists(p, k.startsWith(p)))'
     message: a podTemplate label or annotation key is reserved

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -88,6 +89,7 @@ const (
 	envNameMessage     = "must match ^FIBERD_TENANT_[A-Z0-9_]+$"
 	volumeMessage      = "is not an emptyDir, configMap"
 	imageListMessage   = "is not under a repository listed"
+	hostPortMessage    = "container ports must not set a nonzero hostPort or nonempty hostIP"
 	deleteGuardMessage = "update it instead of deleting it"
 	uncleanMessage     = "is not a clean absolute path"
 	outsideMessage     = "must be at or under /config, /data, /secrets"
@@ -130,10 +132,19 @@ func TestMain(m *testing.M) {
 func run(m *testing.M) int {
 	logf.SetLogger(klog.NewKlogr())
 
-	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{crdDir, certManagerCRDs},
-		ErrorIfCRDPathMissing: true,
+	crds := envtest.CRDInstallOptions{
+		Paths:              []string{crdDir, certManagerCRDs},
+		ErrorIfPathMissing: true,
 	}
+	if err := envtest.ReadCRDFiles(&crds); err != nil {
+		fmt.Fprintf(os.Stderr, "read CRDs: %v\n", err)
+		return 1
+	}
+	if err := omitHostPortSchemaRule(crds.CRDs); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	env := &envtest.Environment{CRDs: crds.CRDs}
 	cfg, err := env.Start()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "start envtest, run make test-envtest to set KUBEBUILDER_ASSETS: %v\n", err)
@@ -149,6 +160,33 @@ func run(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "stop envtest: %v\n", err)
 	}
 	return code
+}
+
+// Model a Helm upgrade that installs the new policy but retains the old CRD.
+// The main envtest suite checks the unmodified CRD.
+func omitHostPortSchemaRule(crds []*apiextensionsv1.CustomResourceDefinition) error {
+	removed := 0
+	for _, crd := range crds {
+		if crd.Name != "capacitygrants.fiberd.io" {
+			continue
+		}
+		for _, version := range crd.Spec.Versions {
+			spec := version.Schema.OpenAPIV3Schema.Properties["spec"]
+			tmpl := spec.Properties["podTemplate"]
+			tmpl.XValidations = slices.DeleteFunc(tmpl.XValidations, func(rule apiextensionsv1.ValidationRule) bool {
+				if strings.Contains(rule.Rule, ".hostPort") {
+					removed++
+					return true
+				}
+				return false
+			})
+			spec.Properties["podTemplate"] = tmpl
+		}
+	}
+	if removed != 1 {
+		return fmt.Errorf("remove CapacityGrant hostPort schema rule: found %d rules, want 1", removed)
+	}
+	return nil
 }
 
 // setUp installs the policies and returns once the API server enforces
