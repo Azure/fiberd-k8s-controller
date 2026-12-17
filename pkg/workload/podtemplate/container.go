@@ -1,6 +1,7 @@
 package podtemplate
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -11,6 +12,20 @@ import (
 
 	"github.com/Azure/fiberd-k8s-controller/api/v1alpha1"
 )
+
+func handoffListenArg() string {
+	return "-handoff-listen=:" + strconv.Itoa(int(PortHandoff))
+}
+
+// HasHandoffListener reports whether the controller configured the Pod for HANDOFF.
+func HasHandoffListener(pod *corev1.Pod) bool {
+	for _, c := range pod.Spec.Containers {
+		if c.Name == ContainerName {
+			return slices.Contains(c.Args, handoffListenArg())
+		}
+	}
+	return false
+}
 
 const (
 	// grantFetchTimeout is how long fiberd retries its first grant before it
@@ -64,7 +79,7 @@ func controllerArgs(rt v1alpha1.Runtime, mode v1alpha1.EndpointMode, handoffKeyS
 	}
 	args = append(args, zygoteArgs...)
 	if mode == v1alpha1.EndpointModeHandoff {
-		args = append(args, "-handoff-listen=:"+strconv.Itoa(int(PortHandoff)))
+		args = append(args, handoffListenArg())
 		if handoffKeySecret != "" {
 			// proc fibers run as fiberd's uid, so hiding the directory keeps
 			// the tenant's handoff key from them.
