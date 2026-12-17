@@ -111,7 +111,7 @@ spec:
     # A mount naming an overlay volume would expose fiberd's keys, grants,
     # certificate or token at a path fibers can see.
     - name: ownedVolumes
-      expression: "['fiberd-state', 'fiberd-grants', 'fiberd-tls', 'fiberd-grant-token', 'fiberd-helper', 'fiberd-seal-key']"
+      expression: "['fiberd-state', 'fiberd-grants', 'fiberd-tls', 'fiberd-grant-token', 'fiberd-helper', 'fiberd-seal-key', 'fiberd-handoff-key']"
     - name: volumeNames
       expression: |-
         variables.volumes.map(v, v.name)

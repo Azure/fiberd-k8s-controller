@@ -14,6 +14,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/Azure/fiberd-k8s-controller/api/v1alpha1"
+	"github.com/Azure/fiberd/pkg/endpoint"
 )
 
 func TestBuildMetadata(t *testing.T) {
@@ -318,9 +319,17 @@ func TestBuildVolumes(t *testing.T) {
 		DefaultMode: ptr.To[int32](0o400),
 	}}}
 	sealMount := corev1.VolumeMount{Name: "fiberd-seal-key", MountPath: "/var/run/secrets/fiberd.io/seal-key", ReadOnly: true}
+	handoffVol := corev1.Volume{Name: "fiberd-handoff-key", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+		SecretName:  "team-a-handoff",
+		Items:       []corev1.KeyToPath{{Key: "handoff-key.json", Path: "handoff-key.json"}},
+		DefaultMode: ptr.To[int32](0o400),
+	}}}
+	handoffMount := corev1.VolumeMount{Name: "fiberd-handoff-key", MountPath: "/var/run/secrets/fiberd.io/handoff-key", ReadOnly: true}
 	cases := []struct {
 		name        string
 		zygote      *v1alpha1.ZygoteSpec
+		mode        v1alpha1.EndpointMode
+		handoffKey  string
 		volumes     []corev1.Volume
 		mounts      []corev1.VolumeMount
 		wantVolumes []corev1.Volume
@@ -350,6 +359,13 @@ func TestBuildVolumes(t *testing.T) {
 			wantVolumes: []corev1.Volume{stateVol, grantsVol, tlsVol, tokenVol, sealVol},
 			wantMounts:  []corev1.VolumeMount{stateMount, grantsMount, tlsMount, tokenMount, sealMount},
 		},
+		{
+			name:        "a handoff key Secret is mounted read-only",
+			mode:        v1alpha1.EndpointModeHandoff,
+			handoffKey:  "team-a-handoff",
+			wantVolumes: []corev1.Volume{stateVol, grantsVol, tlsVol, tokenVol, handoffVol},
+			wantMounts:  []corev1.VolumeMount{stateMount, grantsMount, tlsMount, tokenMount, handoffMount},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -357,6 +373,8 @@ func TestBuildVolumes(t *testing.T) {
 				if tc.zygote != nil {
 					cg.Spec.Zygote = *tc.zygote
 				}
+				cg.Spec.EndpointMode = tc.mode
+				cg.Spec.HandoffKeySecretName = tc.handoffKey
 				cg.Spec.PodTemplate.Spec.Volumes = tc.volumes
 				container(cg).VolumeMounts = tc.mounts
 			})
@@ -483,6 +501,10 @@ func TestBuildOverlayAvoidsMountRoots(t *testing.T) {
 			cg := testGrant(func(cg *v1alpha1.CapacityGrant) {
 				setRuntime(cg, tc.runtime)
 				cg.Spec.Zygote.SealKeySecretName = "seal"
+				if tc.runtime != v1alpha1.RuntimeGvisor {
+					cg.Spec.EndpointMode = v1alpha1.EndpointModeHandoff
+					cg.Spec.HandoffKeySecretName = "handoff"
+				}
 			})
 			spec := mustBuild(t, cg, testOptions()).Spec
 			for _, v := range spec.Volumes {
@@ -601,13 +623,21 @@ func TestBuildOverlayEnvOutsideRoot(t *testing.T) {
 
 func TestBuildPorts(t *testing.T) {
 	grpc := corev1.ContainerPort{Name: "grpc", ContainerPort: 8484, Protocol: corev1.ProtocolTCP}
+	handoff := corev1.ContainerPort{Name: "handoff", ContainerPort: 8485, Protocol: corev1.ProtocolTCP}
 	metrics := corev1.ContainerPort{Name: "metrics", ContainerPort: 9090}
 	cases := []struct {
 		name  string
 		ports []corev1.ContainerPort
+		mode  v1alpha1.EndpointMode
 		want  []corev1.ContainerPort
 	}{
 		{name: "no tenant ports", want: []corev1.ContainerPort{grpc}},
+		{name: "handoff adds port 8485", mode: v1alpha1.EndpointModeHandoff, want: []corev1.ContainerPort{grpc, handoff}},
+		{
+			name:  "8485 and handoff name are free on direct grants",
+			ports: []corev1.ContainerPort{{Name: "handoff", ContainerPort: 8485, Protocol: corev1.ProtocolTCP}},
+			want:  []corev1.ContainerPort{{Name: "handoff", ContainerPort: 8485, Protocol: corev1.ProtocolTCP}, grpc},
+		},
 		{name: "tenant ports come first", ports: []corev1.ContainerPort{metrics}, want: []corev1.ContainerPort{metrics, grpc}},
 		{
 			name:  "8484 over UDP does not collide",
@@ -617,7 +647,10 @@ func TestBuildPorts(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cg := testGrant(func(cg *v1alpha1.CapacityGrant) { container(cg).Ports = tc.ports })
+			cg := testGrant(func(cg *v1alpha1.CapacityGrant) {
+				container(cg).Ports = tc.ports
+				cg.Spec.EndpointMode = tc.mode
+			})
 			got := mustBuild(t, cg, testOptions()).Spec.Containers[0].Ports
 			if diff := cmp.Diff(tc.want, got); diff != "" {
 				t.Errorf("ports mismatch (-want +got):\n%s", diff)
@@ -1110,6 +1143,74 @@ func TestBuildErrors(t *testing.T) {
 			name:    "port 8484",
 			mod:     ctrMod(func(c *corev1.Container) { c.Ports = []corev1.ContainerPort{{Name: "api", ContainerPort: 8484}} }),
 			wantErr: "spec.podTemplate.spec.containers[0].ports[0].containerPort",
+		},
+		{
+			name: "port named handoff on handoff grant",
+			mod: func(cg *v1alpha1.CapacityGrant) {
+				cg.Spec.EndpointMode = v1alpha1.EndpointModeHandoff
+				container(cg).Ports = []corev1.ContainerPort{{Name: "handoff", ContainerPort: 9000}}
+			},
+			wantErr: "spec.podTemplate.spec.containers[0].ports[0].name",
+		},
+		{
+			name: "port 8485 on handoff grant",
+			mod: func(cg *v1alpha1.CapacityGrant) {
+				cg.Spec.EndpointMode = v1alpha1.EndpointModeHandoff
+				container(cg).Ports = []corev1.ContainerPort{{Name: "api", ContainerPort: 8485}}
+			},
+			wantErr: "spec.podTemplate.spec.containers[0].ports[0].containerPort",
+		},
+		{
+			name: "proc handoff with registry mobility",
+			mod: func(cg *v1alpha1.CapacityGrant) {
+				cg.Spec.Runtime = v1alpha1.RuntimeProc
+				cg.Spec.EndpointMode = v1alpha1.EndpointModeHandoff
+				container(cg).Args = []string{"--delta-registry=example.com/deltas"}
+			},
+			wantErr: "registry mobility is not supported with handoff on proc",
+		},
+		{
+			name: "runc handoff with registry mobility",
+			mod: func(cg *v1alpha1.CapacityGrant) {
+				cg.Spec.Runtime = v1alpha1.RuntimeRunc
+				cg.Spec.EndpointMode = v1alpha1.EndpointModeHandoff
+				container(cg).Args = []string{"-delta-registry=example.com/deltas"}
+			},
+			wantErr: "registry mobility is not supported with handoff on runc",
+		},
+		{
+			name: "handoff on gvisor",
+			mod: func(cg *v1alpha1.CapacityGrant) {
+				cg.Spec.Runtime = v1alpha1.RuntimeGvisor
+				cg.Spec.EndpointMode = v1alpha1.EndpointModeHandoff
+			},
+			wantErr: "spec.endpointMode: Forbidden: endpointMode handoff is not supported on runtime gvisor",
+		},
+		{
+			name: "handoff with unix endpoint family",
+			mod: func(cg *v1alpha1.CapacityGrant) {
+				cg.Spec.EndpointMode = v1alpha1.EndpointModeHandoff
+			},
+			opts:    func(o *Options) { o.EndpointFamily = endpoint.Unix },
+			wantErr: "spec.endpointMode: Forbidden: endpointMode handoff requires endpoint family inet4 or inet6, got unix",
+		},
+		{
+			name:    "unknown endpoint mode",
+			mod:     func(cg *v1alpha1.CapacityGrant) { cg.Spec.EndpointMode = "proxy" },
+			wantErr: "spec.endpointMode: Unsupported value",
+		},
+		{
+			name:    "handoffKeySecretName without handoff",
+			mod:     func(cg *v1alpha1.CapacityGrant) { cg.Spec.HandoffKeySecretName = "team-a-handoff" },
+			wantErr: "spec.handoffKeySecretName: Forbidden: handoffKeySecretName is allowed only when endpointMode is handoff",
+		},
+		{
+			name: "invalid handoffKeySecretName",
+			mod: func(cg *v1alpha1.CapacityGrant) {
+				cg.Spec.EndpointMode = v1alpha1.EndpointModeHandoff
+				cg.Spec.HandoffKeySecretName = "Bad_Name"
+			},
+			wantErr: "spec.handoffKeySecretName: Invalid value",
 		},
 		{
 			name: "owned arg",

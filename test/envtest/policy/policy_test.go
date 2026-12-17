@@ -522,6 +522,12 @@ func TestPolicyRefusals(t *testing.T) {
 			substr: "volume fiberd-seal-key is mounted by the controller",
 		},
 		{
+			name:   "refuses a volume named like the controller's handoff key volume",
+			mutate: setVolume(map[string]any{"name": "fiberd-handoff-key", "emptyDir": map[string]any{}}),
+			reason: metav1.StatusReasonForbidden,
+			substr: "volume fiberd-handoff-key is mounted by the controller",
+		},
+		{
 			// No volume of that name, since the volumes list is checked first
 			// and would then decide instead of the mount.
 			name: "refuses a mount naming the controller's grants volume",

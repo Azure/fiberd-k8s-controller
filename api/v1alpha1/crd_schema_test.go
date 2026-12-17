@@ -161,6 +161,8 @@ var specRules = []string{
 	"!has(self.helperImage) || self.runtime == 'hyperlight'",
 	"self.runtime != 'hyperlight' || has(self.helperImage)",
 	"!has(self.zygote.registry) || self.runtime != 'hyperlight' || has(self.zygote.sealKeySecretName)",
+	"!has(self.endpointMode) || self.endpointMode != 'handoff' || self.runtime != 'gvisor'",
+	"!has(self.handoffKeySecretName) || (has(self.endpointMode) && self.endpointMode == 'handoff')",
 }
 
 // warmRule is the CEL rule on spec.fibers.
@@ -279,6 +281,22 @@ func TestCapacityGrantSchema(t *testing.T) {
 			name:      "runtime has no default",
 			path:      "spec.runtime",
 			noDefault: true,
+		},
+		{
+			name: "endpointMode is direct or handoff",
+			path: "spec.endpointMode",
+			enum: []string{"direct", "handoff"},
+		},
+		{
+			name:      "endpointMode has no default",
+			path:      "spec.endpointMode",
+			noDefault: true,
+		},
+		{
+			name:      "handoffKeySecretName is a Secret name",
+			path:      "spec.handoffKeySecretName",
+			pattern:   `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`,
+			maxLength: ptr(int64(253)),
 		},
 		{
 			name:       "podTemplate has metadata and spec",

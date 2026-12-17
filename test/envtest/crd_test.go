@@ -257,6 +257,30 @@ func TestCRDValidation(t *testing.T) {
 			wantErr: "spec.helperImage: Too long",
 		},
 		{
+			name: "runtime hyperlight with endpointMode handoff and handoffKeySecretName",
+			mutate: func(t *testing.T, u *unstructured.Unstructured) {
+				setSpecField(t, u, "runtime", "hyperlight")
+				setSpecField(t, u, "helperImage", "ghcr.io/azure/fiberd-helper@sha256:"+strings.Repeat("0", 64))
+				setSpecField(t, u, "endpointMode", "handoff")
+				setSpecField(t, u, "handoffKeySecretName", "team-a-handoff")
+			},
+		},
+		{
+			name: "endpointMode handoff on runtime gvisor",
+			mutate: func(t *testing.T, u *unstructured.Unstructured) {
+				setSpecField(t, u, "runtime", "gvisor")
+				setSpecField(t, u, "endpointMode", "handoff")
+			},
+			wantErr: "endpointMode handoff is not supported on runtime gvisor",
+		},
+		{
+			name: "handoffKeySecretName without endpointMode handoff",
+			mutate: func(t *testing.T, u *unstructured.Unstructured) {
+				setSpecField(t, u, "handoffKeySecretName", "team-a-handoff")
+			},
+			wantErr: "handoffKeySecretName is allowed only when endpointMode is handoff",
+		},
+		{
 			name:   "a registry zygote with a seal key is accepted",
 			mutate: setZygote(map[string]any{"registry": "ghcr.io/team-a/zygotes", "sealKeySecretName": "team-a-seal"}),
 		},
