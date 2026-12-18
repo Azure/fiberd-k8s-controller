@@ -20,7 +20,8 @@ const (
 
 // blockage is why a pass applied nothing. The reason is one of
 // v1alpha1.ReasonInvalidSpec, ReasonForbidden, ReasonDeploymentConflict and
-// ReasonServiceConflict. The action is the step of the pass that found the
+// ReasonServiceConflict, and for a grant a home serves ReasonHomeNotFound
+// and ReasonHomeNotAllowed. The action is the step of the pass that found the
 // block, which a recorded Event carries.
 type blockage struct {
 	reason  string
@@ -48,10 +49,17 @@ func blocked(obs workload.Observation, specErr error) *blockage {
 // and conditions the pass does not decide are kept from it. Each condition
 // takes now as its LastTransitionTime only when its status changes.
 func computeStatus(generation int64, obs workload.Observation, blk *blockage, now time.Time, old v1alpha1.CapacityGrantStatus) v1alpha1.CapacityGrantStatus {
+	ready, progressing := conditions(obs, blk)
+	return withConditions(generation, now, old, ready, progressing)
+}
+
+// withConditions returns old with conds set and generation observed. old is
+// never modified, and what conds do not name is kept from it. Each condition
+// takes now as its LastTransitionTime only when its status changes.
+func withConditions(generation int64, now time.Time, old v1alpha1.CapacityGrantStatus, conds ...metav1.Condition) v1alpha1.CapacityGrantStatus {
 	status := *old.DeepCopy()
 	status.ObservedGeneration = generation
-	ready, progressing := conditions(obs, blk)
-	for _, c := range []metav1.Condition{ready, progressing} {
+	for _, c := range conds {
 		c.ObservedGeneration = generation
 		c.LastTransitionTime = metav1.NewTime(now)
 		meta.SetStatusCondition(&status.Conditions, c)

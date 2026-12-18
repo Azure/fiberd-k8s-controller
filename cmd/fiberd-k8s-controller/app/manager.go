@@ -30,6 +30,7 @@ import (
 
 	"github.com/Azure/fiberd-k8s-controller/api/v1alpha1"
 	"github.com/Azure/fiberd-k8s-controller/pkg/controller"
+	"github.com/Azure/fiberd-k8s-controller/pkg/homesecret"
 	"github.com/Azure/fiberd-k8s-controller/pkg/issuer"
 	"github.com/Azure/fiberd-k8s-controller/pkg/workload/deployment"
 )
@@ -125,19 +126,6 @@ func NewManager(ctx context.Context, cfg *rest.Config, o *Options) (ctrl.Manager
 		return nil, fmt.Errorf("add the readyz check: %w", err)
 	}
 
-	clk := clock.RealClock{}
-	workload := deployment.New(mgr.GetClient(), mgr.GetAPIReader())
-	r := &controller.CapacityGrantReconciler{
-		Client:   mgr.GetClient(),
-		Workload: workload,
-		Template: o.Template,
-		Recorder: mgr.GetEventRecorder(EventSource),
-		Clock:    clk,
-	}
-	if err := r.SetupWithManager(mgr); err != nil {
-		return nil, fmt.Errorf("set up the CapacityGrant reconciler: %w", err)
-	}
-
 	// The manager's client reads from informers, which can miss a Secret
 	// another replica created a moment ago. The ring is read once here, so
 	// a direct client costs one request.
@@ -151,6 +139,27 @@ func NewManager(ctx context.Context, cfg *rest.Config, o *Options) (ctrl.Manager
 	if err != nil {
 		return nil, fmt.Errorf("load the grant key ring: %w", err)
 	}
+	clk := clock.RealClock{}
+	iss := &grant.Issuer{Ring: ring, URL: o.Template.IssuerURL, Now: clk.Now}
+
+	workload := deployment.New(mgr.GetClient(), mgr.GetAPIReader())
+	r := &controller.CapacityGrantReconciler{
+		Client:   mgr.GetClient(),
+		Workload: workload,
+		Template: o.Template,
+		// A home's grants Secret is read live, since no Secret is cached.
+		Home: &controller.HomeGrants{
+			Issuer: iss,
+			Store:  &homesecret.Store{Reader: mgr.GetAPIReader(), Writer: mgr.GetClient()},
+			Live:   mgr.GetAPIReader(),
+		},
+		Recorder: mgr.GetEventRecorder(EventSource),
+		Clock:    clk,
+	}
+	if err := r.SetupWithManager(mgr); err != nil {
+		return nil, fmt.Errorf("set up the CapacityGrant reconciler: %w", err)
+	}
+
 	cw, err := certwatcher.New(o.TLSCertFile, o.TLSKeyFile)
 	if err != nil {
 		return nil, fmt.Errorf("read the serving certificate: %w", err)
@@ -160,7 +169,7 @@ func NewManager(ctx context.Context, cfg *rest.Config, o *Options) (ctrl.Manager
 		return nil, fmt.Errorf("read the client CA: %w", err)
 	}
 	handler := issuer.NewHandler(issuer.Config{
-		Issuer:         &grant.Issuer{Ring: ring, URL: o.Template.IssuerURL, Now: clk.Now},
+		Issuer:         iss,
 		Reviewer:       &issuer.APITokenReviewer{Client: mgr.GetClient(), IssuerURL: o.Template.IssuerURL},
 		ClientCAs:      clientCAs,
 		Cache:          mgr.GetCache(),
