@@ -313,11 +313,11 @@ func freeLoopbackAddrs(n int) ([]string, error) {
 	return addrs, nil
 }
 
-// rbacFiles lists every manifest under config/rbac/controller and
-// config/rbac/tenant except the kustomizations.
+// rbacFiles lists every manifest under config/rbac/controller,
+// config/rbac/tenant and config/rbac/home except the kustomizations.
 func rbacFiles() ([]string, error) {
 	var files []string
-	for _, dir := range []string{"controller", "tenant"} {
+	for _, dir := range []string{"controller", "tenant", "home"} {
 		matches, err := filepath.Glob(filepath.Join(repoRoot, "config", "rbac", dir, "*.yaml"))
 		if err != nil {
 			return nil, err
