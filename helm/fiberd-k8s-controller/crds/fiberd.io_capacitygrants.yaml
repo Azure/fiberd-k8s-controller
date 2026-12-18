@@ -81,8 +81,8 @@ spec:
                   rule: '!has(self.warm) || self.warm <= self.max'
               helperImage:
                 description: |-
-                  helperImage is the image the Hyperlight helper comes from. Runtime hyperlight needs it,
-                  and no other runtime accepts it. The image holds an executable /fiberd-helper/helper,
+                  helperImage is the image the Hyperlight helper comes from. Runtime hyperlight needs it
+                  unless home is set, and nothing else accepts it. The image holds an executable /fiberd-helper/helper,
                   and optionally /fiberd-helper/guest. An init container copies /fiberd-helper into the
                   Pod, and fiberd runs the helper from /var/run/fiberd/helper/helper in the fiberd
                   container, not on the image's base. The init container runs the image itself, so cp
@@ -97,9 +97,82 @@ spec:
                 maxLength: 456
                 minLength: 1
                 type: string
+              home:
+                description: |-
+                  home names a fiberd home that the cluster operator runs and that serves this grant
+                  beside the grants of other CapacityGrants, possibly of other namespaces. With it the
+                  controller creates no Deployment and no Service. It signs the grant with the
+                  CapacityGrant's UID as the grant UID and home.nodeID as the audience, and writes it into
+                  the home's grants Secret, which must opt in to this namespace. podTemplate and
+                  helperImage are not allowed with it. The zygote's command, registry and
+                  sealKeySecretName are still checked at admission but have no effect, since the operator
+                  configures the home. home cannot be added or
+                  removed. While it is set, home.nodeID, home.grantsSecret, zygote.digest, fibers, runtime
+                  and writeBudget are fixed, since the grant keeps one UID and fiberd refuses a redelivered
+                  grant whose claims other than the lease and the caller change.
+                properties:
+                  grantsSecret:
+                    description: |-
+                      grantsSecret is the Secret the home mounts as its -grants-dir. The controller writes the
+                      grant there under the key <CapacityGrant UID>.jwt and removes it when the CapacityGrant
+                      is deleted. The Secret must carry the label fiberd.io/shared-home: "true", the
+                      annotation fiberd.io/node-id equal to nodeID, and the annotation
+                      fiberd.io/allowed-namespaces, a comma-separated list of namespaces or *, that names this
+                      CapacityGrant's namespace.
+                    properties:
+                      name:
+                        description: name is the Secret's name.
+                        maxLength: 253
+                        minLength: 1
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                        type: string
+                      namespace:
+                        description: namespace is the Secret's namespace, where the
+                          home runs.
+                        maxLength: 63
+                        minLength: 1
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                        type: string
+                    required:
+                    - name
+                    - namespace
+                    type: object
+                  nodeID:
+                    description: |-
+                      nodeID is the home's -node-id. It becomes the grant's audience, and the home admits only
+                      grants whose audience is its node ID. The grants Secret must carry it as its
+                      fiberd.io/node-id annotation.
+                    maxLength: 253
+                    minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
+                  podSelector:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      podSelector holds the labels of the home's Pods, in the grants Secret's namespace. A
+                      caller that asks for this grant's grants gets one per running Pod it selects.
+                    maxProperties: 16
+                    minProperties: 1
+                    type: object
+                  serverName:
+                    description: |-
+                      serverName is the DNS name the home's serving certificate carries, which a caller
+                      verifies whatever address it dials.
+                    maxLength: 253
+                    minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
+                required:
+                - grantsSecret
+                - nodeID
+                - podSelector
+                - serverName
+                type: object
               podTemplate:
                 description: |-
-                  podTemplate is the template of the grant Pod, written as in a Deployment.
+                  podTemplate is the template of the grant Pod, written as in a Deployment. It is
+                  required without home and not allowed with it.
                   It holds exactly one container named fiberd.
                   The validation rules list the fields a tenant may not set. The fiberd container must
                   also set a memory limit.
@@ -9119,7 +9192,6 @@ spec:
             required:
             - callerThumbprint
             - fibers
-            - podTemplate
             - runtime
             - zygote
             type: object
@@ -9132,13 +9204,43 @@ spec:
               message: runtime hyperlight needs helperImage, fiberd does not start
                 without its helper
               reason: FieldValueRequired
-              rule: self.runtime != 'hyperlight' || has(self.helperImage)
+              rule: has(self.home) || self.runtime != 'hyperlight' || has(self.helperImage)
             - fieldPath: .zygote.sealKeySecretName
               message: runtime hyperlight with zygote.registry needs zygote.sealKeySecretName,
                 the pulled snapshot is sealed
               reason: FieldValueRequired
               rule: '!has(self.zygote.registry) || self.runtime != ''hyperlight''
                 || has(self.zygote.sealKeySecretName)'
+            - fieldPath: .podTemplate
+              message: podTemplate is required without spec.home
+              reason: FieldValueRequired
+              rule: has(self.home) || has(self.podTemplate)
+            - fieldPath: .podTemplate
+              message: podTemplate is not allowed with spec.home, the operator runs
+                the home's Pods
+              reason: FieldValueForbidden
+              rule: '!has(self.home) || !has(self.podTemplate)'
+            - fieldPath: .helperImage
+              message: helperImage is not allowed with spec.home, the operator runs
+                the home's Pods
+              reason: FieldValueForbidden
+              rule: '!has(self.home) || !has(self.helperImage)'
+            - fieldPath: .home
+              message: spec.home cannot be added or removed, recreate the CapacityGrant
+                instead
+              reason: FieldValueForbidden
+              rule: has(self.home) == has(oldSelf.home)
+            - fieldPath: .home
+              message: a grant with spec.home keeps its UID for life and fiberd refuses
+                a redelivered grant whose claims change, so home.nodeID, home.grantsSecret,
+                zygote.digest, fibers, runtime and writeBudget are fixed, recreate
+                the CapacityGrant instead
+              reason: FieldValueForbidden
+              rule: '!has(self.home) || !has(oldSelf.home) || (self.home.nodeID ==
+                oldSelf.home.nodeID && self.home.grantsSecret == oldSelf.home.grantsSecret
+                && self.zygote.digest == oldSelf.zygote.digest && self.fibers == oldSelf.fibers
+                && self.runtime == oldSelf.runtime && has(self.writeBudget) == has(oldSelf.writeBudget)
+                && (!has(self.writeBudget) || self.writeBudget == oldSelf.writeBudget))'
           status:
             description: status is the observed state of the grant.
             properties:

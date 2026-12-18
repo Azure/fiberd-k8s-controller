@@ -160,8 +160,13 @@ var podTemplateRules = []string{
 // specRules are the CEL rules on spec, in marker order.
 var specRules = []string{
 	"!has(self.helperImage) || self.runtime == 'hyperlight'",
-	"self.runtime != 'hyperlight' || has(self.helperImage)",
+	"has(self.home) || self.runtime != 'hyperlight' || has(self.helperImage)",
 	"!has(self.zygote.registry) || self.runtime != 'hyperlight' || has(self.zygote.sealKeySecretName)",
+	"has(self.home) || has(self.podTemplate)",
+	"!has(self.home) || !has(self.podTemplate)",
+	"!has(self.home) || !has(self.helperImage)",
+	"has(self.home) == has(oldSelf.home)",
+	"!has(self.home) || !has(oldSelf.home) || (self.home.nodeID == oldSelf.home.nodeID && self.home.grantsSecret == oldSelf.home.grantsSecret && self.zygote.digest == oldSelf.zygote.digest && self.fibers == oldSelf.fibers && self.runtime == oldSelf.runtime && has(self.writeBudget) == has(oldSelf.writeBudget) && (!has(self.writeBudget) || self.writeBudget == oldSelf.writeBudget))",
 }
 
 // warmRule is the CEL rule on spec.fibers.
@@ -193,15 +198,31 @@ func TestCapacityGrantSchema(t *testing.T) {
 			rules: []string{nameRule},
 		},
 		{
-			name:     "spec requires zygote fibers callerThumbprint and podTemplate",
+			name:     "spec requires zygote fibers callerThumbprint and runtime",
 			path:     "spec",
-			required: []string{"zygote", "fibers", "callerThumbprint", "runtime", "podTemplate"},
+			required: []string{"zygote", "fibers", "callerThumbprint", "runtime"},
 		},
 		{
 			name:               "spec carries the runtime rules",
 			path:               "spec",
 			rules:              specRules,
 			rulesNeedFieldPath: true,
+		},
+		{
+			name:     "home requires every field",
+			path:     "spec.home",
+			required: []string{"nodeID", "grantsSecret", "podSelector", "serverName"},
+		},
+		{
+			name:     "home's grantsSecret requires namespace and name",
+			path:     "spec.home.grantsSecret",
+			required: []string{"namespace", "name"},
+		},
+		{
+			name:      "home's nodeID fits an audience",
+			path:      "spec.home.nodeID",
+			maxLength: ptr(int64(253)),
+			pattern:   `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`,
 		},
 		{
 			name:      "helperImage fits the longest image reference",

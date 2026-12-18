@@ -9,6 +9,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/Azure/fiberd-k8s-controller/pkg/testutil"
@@ -352,6 +353,60 @@ func TestCRDValidation(t *testing.T) {
 			wantErr: "spec.callerThumbprint",
 		},
 		{
+			name:   "a home is accepted",
+			mutate: setHome(testHomeMap()),
+		},
+		{
+			name: "no podTemplate and no home",
+			mutate: func(_ *testing.T, u *unstructured.Unstructured) {
+				unstructured.RemoveNestedField(u.Object, "spec", "podTemplate")
+			},
+			wantErr: "podTemplate is required without spec.home",
+		},
+		{
+			name: "a home with a podTemplate",
+			mutate: func(t *testing.T, u *unstructured.Unstructured) {
+				if err := unstructured.SetNestedMap(u.Object, testHomeMap(), "spec", "home"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantErr: "podTemplate is not allowed with spec.home",
+		},
+		{
+			name: "a hyperlight home needs no helperImage",
+			mutate: func(t *testing.T, u *unstructured.Unstructured) {
+				setHome(testHomeMap())(t, u)
+				setSpecField(t, u, "runtime", "hyperlight")
+			},
+		},
+		{
+			name: "a hyperlight home with a helperImage",
+			mutate: func(t *testing.T, u *unstructured.Unstructured) {
+				setHome(testHomeMap())(t, u)
+				setSpecField(t, u, "runtime", "hyperlight")
+				setSpecField(t, u, "helperImage", "ghcr.io/azure/fiberd-helper@sha256:"+strings.Repeat("0", 64))
+			},
+			wantErr: "helperImage is not allowed with spec.home",
+		},
+		{
+			name: "a home with no podSelector",
+			mutate: func(t *testing.T, u *unstructured.Unstructured) {
+				h := testHomeMap()
+				delete(h, "podSelector")
+				setHome(h)(t, u)
+			},
+			wantErr: "spec.home.podSelector: Required value",
+		},
+		{
+			name: "a home whose node ID is not a DNS subdomain",
+			mutate: func(t *testing.T, u *unstructured.Unstructured) {
+				h := testHomeMap()
+				h["nodeID"] = "Shared_Home"
+				setHome(h)(t, u)
+			},
+			wantErr: "spec.home.nodeID",
+		},
+		{
 			name:    "a name longer than 56 characters",
 			mutate:  func(_ *testing.T, u *unstructured.Unstructured) { u.SetName(strings.Repeat("a", 57)) },
 			wantErr: "the name is at most 56 characters",
@@ -389,5 +444,167 @@ func setZygote(fields map[string]any) func(*testing.T, *unstructured.Unstructure
 		if err := unstructured.SetNestedMap(u.Object, z, "spec", "zygote"); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// testHomeMap is a valid spec.home.
+func testHomeMap() map[string]any {
+	return map[string]any{
+		"nodeID":       "shared-home-a",
+		"grantsSecret": map[string]any{"namespace": "platform-system", "name": "shared-home-a-grants"},
+		"podSelector":  map[string]any{"app": "shared-home-a"},
+		"serverName":   "shared-home-a.platform-system.svc",
+	}
+}
+
+// setHome sets spec.home to home and drops podTemplate, which goes with it.
+func setHome(home map[string]any) func(*testing.T, *unstructured.Unstructured) {
+	return func(t *testing.T, u *unstructured.Unstructured) {
+		unstructured.RemoveNestedField(u.Object, "spec", "podTemplate")
+		if err := unstructured.SetNestedMap(u.Object, home, "spec", "home"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestCRDHomeTransitions stores a grant with and one without spec.home, then
+// checks with server-side dry runs which updates the transition rules let
+// through. Nothing is opted in to, so the manager writes no grant for them.
+func TestCRDHomeTransitions(t *testing.T) {
+	ns := tenantNamespace(t, false)
+	create := func(t *testing.T, name string, home bool) *unstructured.Unstructured {
+		t.Helper()
+		u := loadSample(t)
+		u.SetNamespace(ns)
+		u.SetName(name)
+		if home {
+			setHome(testHomeMap())(t, u)
+		}
+		if err := admin.Create(t.Context(), u); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		return u
+	}
+	hosted := create(t, "hosted", true)
+	plain := create(t, "plain", false)
+
+	cases := []struct {
+		name    string
+		obj     *unstructured.Unstructured
+		mutate  func(t *testing.T, u *unstructured.Unstructured)
+		wantErr string
+	}{
+		{
+			name: "a hosted grant may change its caller",
+			obj:  hosted,
+			mutate: func(t *testing.T, u *unstructured.Unstructured) {
+				setSpecField(t, u, "callerThumbprint", strings.Repeat("A", 43))
+			},
+		},
+		{
+			name: "a hosted grant may change its home's podSelector and serverName",
+			obj:  hosted,
+			mutate: func(t *testing.T, u *unstructured.Unstructured) {
+				h := testHomeMap()
+				h["podSelector"] = map[string]any{"app": "other"}
+				h["serverName"] = "other.platform-system.svc"
+				setHome(h)(t, u)
+			},
+		},
+		{
+			name: "a hosted grant may not change its fibers",
+			obj:  hosted,
+			mutate: func(t *testing.T, u *unstructured.Unstructured) {
+				if err := unstructured.SetNestedField(u.Object, int64(64), "spec", "fibers", "max"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantErr: "a grant with spec.home keeps its UID for life",
+		},
+		{
+			name: "a hosted grant may not change its zygote digest",
+			obj:  hosted,
+			mutate: func(t *testing.T, u *unstructured.Unstructured) {
+				if err := unstructured.SetNestedField(u.Object, "sha256:"+strings.Repeat("f", 64), "spec", "zygote", "digest"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantErr: "a grant with spec.home keeps its UID for life",
+		},
+		{
+			name: "a hosted grant may not change its write budget",
+			obj:  hosted,
+			mutate: func(_ *testing.T, u *unstructured.Unstructured) {
+				unstructured.RemoveNestedField(u.Object, "spec", "writeBudget")
+			},
+			wantErr: "a grant with spec.home keeps its UID for life",
+		},
+		{
+			name: "a hosted grant may not move to another node ID",
+			obj:  hosted,
+			mutate: func(t *testing.T, u *unstructured.Unstructured) {
+				h := testHomeMap()
+				h["nodeID"] = "shared-home-b"
+				setHome(h)(t, u)
+			},
+			wantErr: "a grant with spec.home keeps its UID for life",
+		},
+		{
+			name: "a hosted grant may not move to another Secret",
+			obj:  hosted,
+			mutate: func(t *testing.T, u *unstructured.Unstructured) {
+				h := testHomeMap()
+				h["grantsSecret"] = map[string]any{"namespace": "platform-system", "name": "other"}
+				setHome(h)(t, u)
+			},
+			wantErr: "a grant with spec.home keeps its UID for life",
+		},
+		{
+			name: "a hosted grant may not drop its home",
+			obj:  hosted,
+			mutate: func(_ *testing.T, u *unstructured.Unstructured) {
+				unstructured.RemoveNestedField(u.Object, "spec", "home")
+			},
+			wantErr: "spec.home cannot be added or removed",
+		},
+		{
+			name:    "a grant without a home may not gain one",
+			obj:     plain,
+			mutate:  setHome(testHomeMap()),
+			wantErr: "spec.home cannot be added or removed",
+		},
+		{
+			name: "a grant without a home may still change its fibers",
+			obj:  plain,
+			mutate: func(t *testing.T, u *unstructured.Unstructured) {
+				if err := unstructured.SetNestedField(u.Object, int64(64), "spec", "fibers", "max"); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// The manager writes status and finalizers, so each case starts
+			// from the stored object and tries again when it lost a race.
+			err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				u := &unstructured.Unstructured{}
+				u.SetGroupVersionKind(tc.obj.GroupVersionKind())
+				if err := admin.Get(t.Context(), client.ObjectKeyFromObject(tc.obj), u); err != nil {
+					return err
+				}
+				tc.mutate(t, u)
+				return admin.Update(t.Context(), u, client.DryRunAll)
+			})
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("update: %v", err)
+				}
+				return
+			}
+			if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("update error = %v, want Invalid naming %q", err, tc.wantErr)
+			}
+		})
 	}
 }
