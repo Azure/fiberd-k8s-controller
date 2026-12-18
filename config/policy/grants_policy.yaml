@@ -32,14 +32,21 @@ spec:
     - name: spec-changed
       expression: "request.operation == 'CREATE' || object.spec != oldObject.spec"
   variables:
-    # The CRD requires podTemplate.spec with exactly one container.
+    # The CRD refuses podTemplate with spec.home and requires it otherwise. A
+    # grant without one gets no Pod, so the rules on the Pod have nothing to
+    # check, and the rules on the runtime and the zygote still hold.
+    - name: hasPod
+      expression: "has(object.spec.podTemplate)"
+    # The CRD requires podTemplate.spec with exactly one container. Read it
+    # only where hasPod holds.
     - name: container
       expression: "object.spec.podTemplate.spec.containers[0]"
     - name: args
-      expression: "has(variables.container.args) ? variables.container.args : []"
+      expression: "variables.hasPod && has(variables.container.args) ? variables.container.args : []"
     - name: image
-      expression: "has(variables.container.image) ? variables.container.image : ''"
-    # The CRD allows helperImage only for runtime hyperlight, which needs it.
+      expression: "variables.hasPod && has(variables.container.image) ? variables.container.image : ''"
+    # The CRD allows helperImage only for runtime hyperlight, which needs it
+    # unless spec.home is set.
     - name: helperImage
       expression: "has(object.spec.helperImage) ? object.spec.helperImage : ''"
     # The CRD requires zygote, and a command zygote has no registry.
@@ -81,11 +88,11 @@ spec:
     - name: envNamePattern
       expression: "'^FIBERD_TENANT_[A-Z0-9_]+$'"
     - name: envNames
-      expression: "has(variables.container.env) ? variables.container.env.map(e, e.name) : []"
+      expression: "variables.hasPod && has(variables.container.env) ? variables.container.env.map(e, e.name) : []"
     - name: outsideEnv
       expression: "variables.envNames.filter(n, !n.matches(variables.envNamePattern))"
     - name: volumes
-      expression: "has(object.spec.podTemplate.spec.volumes) ? object.spec.podTemplate.spec.volumes : []"
+      expression: "variables.hasPod && has(object.spec.podTemplate.spec.volumes) ? object.spec.podTemplate.spec.volumes : []"
     # Every other source reaches the node or pulls with its credentials. A
     # test keeps the sources named here equal to podtemplate's allowedSource.
     - name: deniedVolumes
@@ -94,9 +101,9 @@ spec:
     # is a mount like any other. Empty means unset, as it does to the builder.
     - name: mountPaths
       expression: |-
-        (has(variables.container.volumeMounts) ? variables.container.volumeMounts.map(m, m.mountPath) : [])
-        + (has(variables.container.volumeDevices) ? variables.container.volumeDevices.map(d, d.devicePath) : [])
-        + ((has(variables.container.terminationMessagePath) && variables.container.terminationMessagePath != '') ? [variables.container.terminationMessagePath] : [])
+        (variables.hasPod && has(variables.container.volumeMounts) ? variables.container.volumeMounts.map(m, m.mountPath) : [])
+        + (variables.hasPod && has(variables.container.volumeDevices) ? variables.container.volumeDevices.map(d, d.devicePath) : [])
+        + ((variables.hasPod && has(variables.container.terminationMessagePath) && variables.container.terminationMessagePath != '') ? [variables.container.terminationMessagePath] : [])
     # The only directories a tenant may mount in. A test keeps the list equal
     # to podtemplate's mountRoots, which says why it is a list of allowed
     # directories.
@@ -115,12 +122,12 @@ spec:
     - name: volumeNames
       expression: |-
         variables.volumes.map(v, v.name)
-        + (has(variables.container.volumeMounts) ? variables.container.volumeMounts.map(m, m.name) : [])
-        + (has(variables.container.volumeDevices) ? variables.container.volumeDevices.map(d, d.name) : [])
+        + (variables.hasPod && has(variables.container.volumeMounts) ? variables.container.volumeMounts.map(m, m.name) : [])
+        + (variables.hasPod && has(variables.container.volumeDevices) ? variables.container.volumeDevices.map(d, d.name) : [])
     - name: templateKeys
       expression: |-
-        ((has(object.spec.podTemplate.metadata) && has(object.spec.podTemplate.metadata.labels)) ? object.spec.podTemplate.metadata.labels.map(k, k) : [])
-        + ((has(object.spec.podTemplate.metadata) && has(object.spec.podTemplate.metadata.annotations)) ? object.spec.podTemplate.metadata.annotations.map(k, k) : [])
+        ((variables.hasPod && has(object.spec.podTemplate.metadata) && has(object.spec.podTemplate.metadata.labels)) ? object.spec.podTemplate.metadata.labels.map(k, k) : [])
+        + ((variables.hasPod && has(object.spec.podTemplate.metadata) && has(object.spec.podTemplate.metadata.annotations)) ? object.spec.podTemplate.metadata.annotations.map(k, k) : [])
     # fiberd.io keys are the controller's. The AppArmor and seccomp
     # annotations would conflict with the fields the controller sets. The
     # rest are honoured by node components and reach host networks, host
@@ -202,7 +209,7 @@ spec:
       message: "a podTemplate env name must match ^FIBERD_TENANT_[A-Z0-9_]+$"
       reason: Forbidden
     # Helm upgrades this policy but leaves an installed CRD unchanged.
-    - expression: "!has(variables.container.ports) || variables.container.ports.all(p, (!has(p.hostPort) || p.hostPort == 0) && (!has(p.hostIP) || p.hostIP.size() == 0))"
+    - expression: "!variables.hasPod || !has(variables.container.ports) || variables.container.ports.all(p, (!has(p.hostPort) || p.hostPort == 0) && (!has(p.hostIP) || p.hostIP.size() == 0))"
       message: "podTemplate container ports must not set a nonzero hostPort or nonempty hostIP"
       reason: Forbidden
     - expression: "!variables.templateKeys.exists(k, k.contains('.fiberd.io/') || variables.reservedKeyPrefixes.exists(p, k.startsWith(p)))"
