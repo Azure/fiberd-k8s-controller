@@ -175,7 +175,7 @@ func (h *Handler) renew(previous string, pod *corev1.Pod, now time.Time) (grantA
 	if err != nil {
 		return grantAnswer{}, false
 	}
-	return newAnswer(token, pod, now, expiresAt), true
+	return newAnswer(token, identityOf(pod), now, expiresAt), true
 }
 
 // peekClaims reads the claims of token, which this issuer has just signed,
@@ -234,7 +234,7 @@ func (h *Handler) issue(ctx context.Context, cg *v1alpha1.CapacityGrant, pod *co
 			return grantAnswer{}, err
 		}
 	}
-	g, err := GrantFromSpec(served, PodIdentity{UID: string(pod.UID), Name: pod.Name}, exception, now, h.lease)
+	g, err := GrantFromSpec(served, identityOf(pod), exception, now, h.lease)
 	if err != nil {
 		return grantAnswer{}, refuse(http.StatusUnprocessableEntity, reasonInvalidSpec, err)
 	}
@@ -246,7 +246,7 @@ func (h *Handler) issue(ctx context.Context, cg *v1alpha1.CapacityGrant, pod *co
 	if g.Policy.Isolation.Untrusted() && needsException(served.Spec.Runtime) {
 		h.log.Info(untrustedMessage, "namespace", served.Namespace, "capacityGrant", served.Name, "runtime", served.Spec.Runtime)
 	}
-	return newAnswer(token, pod, now, g.LeaseExpiry), nil
+	return newAnswer(token, identityOf(pod), now, g.LeaseExpiry), nil
 }
 
 // current returns the grant whose hash pod carries. A Pod built from an
@@ -298,13 +298,18 @@ func forbidden(err error) error {
 	return refuse(http.StatusForbidden, reasonForbidden, err)
 }
 
-// newAnswer is the body of a grant for pod. issuedAt is cut to whole
+// identityOf names pod as the one its grant is minted for.
+func identityOf(pod *corev1.Pod) PodIdentity {
+	return PodIdentity{UID: string(pod.UID), Name: pod.Name}
+}
+
+// newAnswer is the body of a grant for id. issuedAt is cut to whole
 // seconds as the iat claim is, so the two agree.
-func newAnswer(token string, pod *corev1.Pod, now, expiresAt time.Time) grantAnswer {
+func newAnswer(token string, id PodIdentity, now, expiresAt time.Time) grantAnswer {
 	return grantAnswer{
 		Token:     token,
-		UID:       string(pod.UID),
-		Audience:  pod.Name,
+		UID:       id.UID,
+		Audience:  id.Name,
 		IssuedAt:  now.Truncate(time.Second),
 		ExpiresAt: expiresAt,
 	}
