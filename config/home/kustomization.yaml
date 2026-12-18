@@ -1,0 +1,19 @@
+# Lets the controller write grants into the shared homes of one namespace.
+# The ClusterRole it binds comes from config/rbac/home. A cluster admin
+# writes one overlay per namespace that holds a home, like this.
+#
+#   # homes/platform-system/kustomization.yaml
+#   apiVersion: kustomize.config.k8s.io/v1beta1
+#   kind: Kustomization
+#   namespace: platform-system
+#   components:
+#     - ../../config/home
+#
+# The overlay's namespace setting places the RoleBinding, and the
+# controller's subject keeps fiberd-system. The home itself, its grants
+# Secret and its Pods are the operator's, as the design's shared homes
+# section says.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - controller_role_binding.yaml
