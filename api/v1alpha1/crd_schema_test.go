@@ -146,6 +146,7 @@ var podTemplateRules = []string{
 	"!has(self.spec) || !has(self.spec.nodeName)",
 	"!has(self.spec) || !has(self.spec.restartPolicy) || self.spec.restartPolicy == 'Always'",
 	"!has(self.spec) || ((!has(self.spec.hostPID) || !self.spec.hostPID) && (!has(self.spec.hostNetwork) || !self.spec.hostNetwork) && (!has(self.spec.hostIPC) || !self.spec.hostIPC) && (!has(self.spec.shareProcessNamespace) || !self.spec.shareProcessNamespace) && !has(self.spec.hostUsers))",
+	"!has(self.spec) || self.spec.containers.size() == 0 || !has(self.spec.containers[0].ports) || self.spec.containers[0].ports.all(p, (!has(p.hostPort) || p.hostPort == 0) && (!has(p.hostIP) || p.hostIP.size() == 0))",
 	"!has(self.spec) || self.spec.containers.size() == 0 || (!has(self.spec.containers[0].startupProbe) && !has(self.spec.containers[0].readinessProbe) && !has(self.spec.containers[0].livenessProbe))",
 	"!has(self.spec) || !has(self.spec.resources)",
 	"!has(self.spec) || self.spec.containers.size() == 0 || (has(self.spec.containers[0].resources) && has(self.spec.containers[0].resources.limits) && 'memory' in self.spec.containers[0].resources.limits)",

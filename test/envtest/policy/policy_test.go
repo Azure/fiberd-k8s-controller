@@ -278,6 +278,12 @@ func setPrivileged(privileged bool) mutation {
 	}
 }
 
+func setPorts(ports ...any) mutation {
+	return func(t *testing.T, u *unstructured.Unstructured) {
+		testutil.SetContainerField(t, u, "ports", ports)
+	}
+}
+
 // TestPolicyRefusals runs one or more cases per fiberd-grants rule, beside
 // the nearest objects the rule must admit. reason is empty for a case the
 // policy admits.
@@ -767,6 +773,35 @@ func TestPolicyRefusals(t *testing.T) {
 		{
 			name:   "admits privileged false",
 			mutate: setPrivileged(false),
+		},
+		{
+			name: "refuses a host port in a later entry",
+			mutate: setPorts(
+				map[string]any{"containerPort": int64(9000)},
+				map[string]any{"containerPort": int64(9001), "hostPort": int64(9001)},
+			),
+			reason: metav1.StatusReasonForbidden,
+			substr: hostPortMessage,
+		},
+		{
+			name:   "refuses a host IP without a host port",
+			mutate: setPorts(map[string]any{"containerPort": int64(9000), "hostIP": "192.0.2.1"}),
+			reason: metav1.StatusReasonForbidden,
+			substr: hostPortMessage,
+		},
+		{
+			name:   "refuses a host port with a host IP",
+			mutate: setPorts(map[string]any{"containerPort": int64(9000), "hostPort": int64(9000), "hostIP": "192.0.2.1"}),
+			reason: metav1.StatusReasonForbidden,
+			substr: hostPortMessage,
+		},
+		{
+			name:   "admits an ordinary container port",
+			mutate: setPorts(map[string]any{"containerPort": int64(9000)}),
+		},
+		{
+			name:   "admits a container port with explicit host field defaults",
+			mutate: setPorts(map[string]any{"containerPort": int64(9000), "hostPort": int64(0), "hostIP": ""}),
 		},
 		{
 			// TestPolicyRuntimeRules reaches the exception rule.

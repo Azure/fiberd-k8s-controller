@@ -133,6 +133,34 @@ func TestCRDValidation(t *testing.T) {
 			wantErr: "hostPID, hostNetwork, hostIPC, shareProcessNamespace and hostUsers are set by the controller",
 		},
 		{
+			name: "a host port in a later entry",
+			mutate: func(t *testing.T, u *unstructured.Unstructured) {
+				testutil.SetContainerField(t, u, "ports", []any{
+					map[string]any{"containerPort": int64(9000)},
+					map[string]any{"containerPort": int64(9001), "hostPort": int64(9001)},
+				})
+			},
+			wantErr: "container ports must not set a nonzero hostPort or nonempty hostIP",
+		},
+		{
+			name: "a host IP without a host port",
+			mutate: func(t *testing.T, u *unstructured.Unstructured) {
+				testutil.SetContainerField(t, u, "ports", []any{
+					map[string]any{"containerPort": int64(9000), "hostIP": "192.0.2.1"},
+				})
+			},
+			wantErr: "container ports must not set a nonzero hostPort or nonempty hostIP",
+		},
+		{
+			name: "ordinary container ports are accepted",
+			mutate: func(t *testing.T, u *unstructured.Unstructured) {
+				testutil.SetContainerField(t, u, "ports", []any{
+					map[string]any{"containerPort": int64(9000)},
+					map[string]any{"containerPort": int64(9001), "hostPort": int64(0), "hostIP": ""},
+				})
+			},
+		},
+		{
 			name: "no memory limit",
 			mutate: func(t *testing.T, u *unstructured.Unstructured) {
 				testutil.EditContainers(t, u, func(cs []any) []any {

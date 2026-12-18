@@ -8994,6 +8994,13 @@ spec:
                     (!has(self.spec.hostIPC) || !self.spec.hostIPC) && (!has(self.spec.shareProcessNamespace)
                     || !self.spec.shareProcessNamespace) && !has(self.spec.hostUsers))'
                 - fieldPath: .spec.containers
+                  message: podTemplate container ports must not set a nonzero hostPort
+                    or nonempty hostIP
+                  reason: FieldValueForbidden
+                  rule: '!has(self.spec) || self.spec.containers.size() == 0 || !has(self.spec.containers[0].ports)
+                    || self.spec.containers[0].ports.all(p, (!has(p.hostPort) || p.hostPort
+                    == 0) && (!has(p.hostIP) || p.hostIP.size() == 0))'
+                - fieldPath: .spec.containers
                   message: podTemplate.spec.containers[0] startupProbe, readinessProbe
                     and livenessProbe are set by the controller
                   reason: FieldValueForbidden

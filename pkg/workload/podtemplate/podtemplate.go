@@ -408,11 +408,16 @@ func checkReservedKeys(fld *field.Path, keys map[string]string) field.ErrorList 
 	return errs
 }
 
-// checkPorts refuses a tenant port that takes the name or number of
-// fiberd's gRPC port.
+// checkPorts refuses host bindings and conflicts with fiberd's gRPC port.
 func checkPorts(fld *field.Path, ports []corev1.ContainerPort) field.ErrorList {
 	var errs field.ErrorList
 	for i, p := range ports {
+		if p.HostPort != 0 {
+			errs = append(errs, field.Forbidden(fld.Index(i).Child("hostPort"), "host port bindings are not allowed"))
+		}
+		if p.HostIP != "" {
+			errs = append(errs, field.Forbidden(fld.Index(i).Child("hostIP"), "host port bindings are not allowed"))
+		}
 		if p.Name == PortNameGRPC {
 			errs = append(errs, field.Duplicate(fld.Index(i).Child("name"), p.Name))
 		}
