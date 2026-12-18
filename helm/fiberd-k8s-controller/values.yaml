@@ -27,6 +27,16 @@ grantPolicy:
 #       authorGroup: team-a-developers
 tenants: []
 
+# One entry per namespace that holds shared homes, the fiberd homes that the
+# operator runs and that serve CapacityGrants with spec.home. Each entry lets
+# the controller read and update every Secret in that namespace, and it
+# writes only into a Secret that opts in. Keep the namespace for homes alone.
+# For example:
+#
+#   homes:
+#     - namespace: platform-system
+homes: []
+
 # Where cert-manager and its csi-driver run. The chart bundles neither, and the
 # install fails when either is missing. The CA lives in this namespace, since
 # a ClusterIssuer reads its Secret from there. The two ServiceAccounts are the

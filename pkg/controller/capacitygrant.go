@@ -50,7 +50,10 @@ const (
 // there.
 const tenantClusterRole = "fiberd-k8s-controller-tenant"
 
-// +kubebuilder:rbac:groups=fiberd.io,resources=capacitygrants,verbs=get;list;watch
+// The patch on capacitygrants writes the finalizer of a grant that a home
+// serves, and nothing else.
+//
+// +kubebuilder:rbac:groups=fiberd.io,resources=capacitygrants,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=fiberd.io,resources=capacitygrants/status,verbs=patch
 // +kubebuilder:rbac:groups=fiberd.io,resources=capacitygrants/finalizers,verbs=update
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch
@@ -69,6 +72,10 @@ type CapacityGrantReconciler struct {
 	// Template is what the controller decides for every grant Pod. Its
 	// Lease is also the lease a spec is checked against.
 	Template podtemplate.Options
+
+	// Home serves the grants of CapacityGrants with spec.home, which run no
+	// workload of their own.
+	Home *HomeGrants
 
 	// Recorder records a Warning Event for each pass that Forbidden or a
 	// conflict blocks.
@@ -92,6 +99,9 @@ func (r *CapacityGrantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if r.Workload == nil {
 		missing = append(missing, "Workload")
+	}
+	if r.Home == nil || r.Home.Issuer == nil || r.Home.Store == nil || r.Home.Live == nil {
+		missing = append(missing, "Home")
 	}
 	if r.Recorder == nil {
 		missing = append(missing, "Recorder")
@@ -127,6 +137,9 @@ func (r *CapacityGrantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // after a minute.
 //
 // Any other error is returned and leaves the status as it was.
+//
+// A grant with spec.home gets no workload. Its grant is written into the
+// grants Secret of the home that serves it, and renewed at half lease.
 func (r *CapacityGrantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	cg := &v1alpha1.CapacityGrant{}
 	if err := r.Client.Get(ctx, req.NamespacedName, cg); err != nil {
@@ -134,9 +147,12 @@ func (r *CapacityGrantReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !cg.DeletionTimestamp.IsZero() {
-		// Garbage collection removes the objects of a grant being deleted.
-		// A finalize step for what it cannot remove belongs here.
-		return ctrl.Result{}, nil
+		// Garbage collection removes the Deployment and Service of a grant
+		// being deleted, and finalize removes what it cannot.
+		return ctrl.Result{}, r.finalize(ctx, cg)
+	}
+	if cg.Spec.Home != nil {
+		return r.reconcileHome(ctx, cg)
 	}
 	now := r.Clock.Now()
 

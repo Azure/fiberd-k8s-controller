@@ -72,6 +72,8 @@ spec:
 
 What a CapacityGrant may set is [settled](./docs/design/settled.md#what-a-capacitygrant-may-set), and the admission policy refuses the rest.
 
+A CapacityGrant can also be served by a home the cluster operator already runs, which several namespaces may share, through `spec.home`. Such a home is trusted infrastructure. [Shared homes](./docs/design/controller.md#shared-homes) says how a home opts in, what access the controller needs and who should run one.
+
 A tenant's caller fetches the grants of a CapacityGrant's Pods with a client certificate from `fiberd-ca` whose key the CapacityGrant names, as the [design](./docs/design/controller.md#how-a-caller-gets-its-grants) describes.
 
 The project is under construction. The work is tracked in the issues of this repository.

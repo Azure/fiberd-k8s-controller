@@ -26,11 +26,13 @@ const (
 	chartDir          = "helm/fiberd-k8s-controller"
 	configDefault     = "config/default"
 	tenantOverlay     = "test/chart/testdata/tenant"
+	homeOverlay       = "test/chart/testdata/home"
 	grantPolicySample = "config/samples/fiberd_v1alpha1_grantpolicy.yaml"
 
 	release         = "fiberd-k8s-controller"
 	namespace       = "fiberd-system"
 	tenantNamespace = "team-a"
+	homeNamespace   = "platform-system"
 	repository      = "ghcr.io/azure/fiberd-k8s-controller"
 	certManagerAPI  = "cert-manager.io/v1"
 
@@ -74,6 +76,14 @@ func TestRender(t *testing.T) {
 			keep: inNamespace(tenantNamespace),
 			want: func(t *testing.T) []object {
 				return kustomizeBuild(t, tenantOverlay)
+			},
+		},
+		{
+			name: "a home matches config/home",
+			set:  []string{"homes[0].namespace=" + homeNamespace},
+			keep: inNamespace(homeNamespace),
+			want: func(t *testing.T) []object {
+				return kustomizeBuild(t, homeOverlay)
 			},
 		},
 		{
@@ -140,6 +150,11 @@ func TestRenderRefuses(t *testing.T) {
 			name: "no cert-manager API",
 			args: []string{"--set", "image.digest=" + digest},
 			want: certManagerAPI + " is not served",
+		},
+		{
+			name: "a home with no namespace",
+			args: renderArgs([]string{"homes[0].other=x"}),
+			want: "every home needs a namespace",
 		},
 		{
 			name: "a tenant with no authorGroup",

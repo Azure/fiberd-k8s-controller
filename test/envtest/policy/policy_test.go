@@ -1114,6 +1114,51 @@ func TestPolicyRegistry(t *testing.T) {
 	}
 }
 
+// setHome puts the grant on a shared home, which takes no podTemplate.
+func setHome(t *testing.T, u *unstructured.Unstructured) {
+	t.Helper()
+	unstructured.RemoveNestedField(u.Object, "spec", "podTemplate")
+	home := map[string]any{
+		"nodeID":       "shared-home-a",
+		"grantsSecret": map[string]any{"namespace": "platform-system", "name": "shared-home-a-grants"},
+		"podSelector":  map[string]any{"app": "shared-home-a"},
+		"serverName":   "shared-home-a.platform-system.svc",
+	}
+	if err := unstructured.SetNestedMap(u.Object, home, "spec", "home"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestPolicyHome shows that a grant on a shared home passes without a
+// podTemplate, and that the rules on its runtime and zygote still hold.
+func TestPolicyHome(t *testing.T) {
+	t.Run("a home is admitted", func(t *testing.T) {
+		u := readSample(t, namespace(t))
+		setHome(t, u)
+		if err := dryRunCreate(t.Context(), u); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+	})
+	t.Run("a runtime outside the ceiling", func(t *testing.T) {
+		u := readSample(t, namespace(t))
+		setHome(t, u)
+		setRuntime("runc")(t, u)
+		expectDenied(t, dryRunCreate(t.Context(), u), metav1.StatusReasonForbidden, "runtime runc is not listed")
+	})
+	t.Run("a runtime the namespace holds no label for", func(t *testing.T) {
+		ns := namespaceWith(t, nil)
+		u := readSample(t, ns)
+		setHome(t, u)
+		expectDenied(t, dryRunCreate(t.Context(), u), metav1.StatusReasonForbidden, needsLabel(baselineRuntime, ns))
+	})
+	t.Run("a registry that is not listed", func(t *testing.T) {
+		u := readSample(t, namespace(t))
+		setHome(t, u)
+		setRegistry("ghcr.io/not-listed/zygotes")(t, u)
+		expectDenied(t, dryRunCreate(t.Context(), u), metav1.StatusReasonForbidden, "spec.registries")
+	})
+}
+
 // TestPolicyUnchangedSpecUpdate tightens GrantPolicy default under a stored
 // grant. A metadata-only update must still pass, since the controller
 // removes its finalizer that way, and a spec change must not.

@@ -1,0 +1,21 @@
+{{- /* Each entry does what config/home does for one namespace. */ -}}
+{{- range .Values.homes }}
+{{- $namespace := required "every home needs a namespace" .namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: fiberd-k8s-controller-home
+  namespace: {{ $namespace | quote }}
+  labels:
+    app.kubernetes.io/name: fiberd-k8s-controller
+    app.kubernetes.io/component: controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: fiberd-k8s-controller-home
+subjects:
+- kind: ServiceAccount
+  name: fiberd-k8s-controller
+  namespace: fiberd-system
+{{- end }}

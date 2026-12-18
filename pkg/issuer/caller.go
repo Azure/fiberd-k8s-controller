@@ -14,12 +14,14 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/Azure/fiberd/pkg/tlsconf"
 
 	"github.com/Azure/fiberd-k8s-controller/api/v1alpha1"
+	"github.com/Azure/fiberd-k8s-controller/pkg/homesecret"
 	"github.com/Azure/fiberd-k8s-controller/pkg/workload"
 	"github.com/Azure/fiberd-k8s-controller/pkg/workload/podtemplate"
 )
@@ -64,11 +66,13 @@ var (
 	errNoClientCA     = errors.New("the issuer has no client CA")
 	errNoGrantName    = errors.New("the request names no valid CapacityGrant")
 	errCallerNotNamed = errors.New("the CapacityGrant names another caller")
+	errNoPodSelector  = errors.New("spec.home has no podSelector")
 )
 
 // serveCallerGrants gives a caller one grant for each running Pod of the
-// CapacityGrant that names its key. route has taken the per-address and
-// global limits, so a stranger is stopped before its certificate costs a
+// CapacityGrant that names its key, or, with spec.home, for each ready Pod
+// of the home that serves the CapacityGrant. route has taken the per-address
+// and global limits, so a stranger is stopped before its certificate costs a
 // chain check, and they bound every refusal after it. The per-caller limit
 // is taken once the grant names the caller, and counts each grant and
 // client address on its own, since one key may be named by many grants
@@ -114,7 +118,17 @@ func (h *Handler) serveCallerGrants(r *http.Request) (any, error) {
 	if err := ValidateSpec(cg, now, h.lease); err != nil {
 		return nil, refuse(http.StatusUnprocessableEntity, reasonInvalidSpec, err)
 	}
-	pods, err := h.runningPods(ctx, cg, req.Audience)
+	serverName := podtemplate.ServiceHost(workload.ObjectName(cg), cg.Namespace)
+	identity := identityOf
+	var pods []*corev1.Pod
+	if id, ok := HomeIdentity(cg); ok {
+		// Every Pod of the home verifies the one grant the home holds for cg.
+		serverName = cg.Spec.Home.ServerName
+		identity = func(*corev1.Pod) PodIdentity { return id }
+		pods, err = h.homePods(ctx, cg, req.Audience)
+	} else {
+		pods, err = h.runningPods(ctx, cg, req.Audience)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -124,11 +138,11 @@ func (h *Handler) serveCallerGrants(r *http.Request) (any, error) {
 	}
 
 	answer := callerGrantsAnswer{
-		ServerName: podtemplate.ServiceHost(workload.ObjectName(cg), cg.Namespace),
+		ServerName: serverName,
 		Grants:     make([]callerGrant, 0, len(pods)),
 	}
 	for _, pod := range pods {
-		g, err := h.callerGrant(cg, pod, exception, now)
+		g, err := h.callerGrant(cg, identity(pod), pod.Status.PodIP, exception, now)
 		if err != nil {
 			return nil, err
 		}
@@ -188,12 +202,7 @@ func (h *Handler) runningPods(ctx context.Context, cg *v1alpha1.CapacityGrant, a
 		}
 		pods = append(pods, pod)
 	}
-	slices.SortFunc(pods, func(a, b *corev1.Pod) int {
-		if c := b.CreationTimestamp.Compare(a.CreationTimestamp.Time); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.Name, b.Name)
-	})
+	slices.SortFunc(pods, newestFirst)
 
 	owned := pods[:0]
 	for _, pod := range pods {
@@ -214,16 +223,86 @@ func (h *Handler) runningPods(ctx context.Context, cg *v1alpha1.CapacityGrant, a
 	return owned, nil
 }
 
-// callerGrant mints the grant of pod from the current spec of cg, with the
-// same grant UID and audience as the Pod's own. fiberd keeps each Pod on
-// the grant it was built from and runs a Clone under it, so a Pod of an
-// older spec accepts this grant too, unless it names another caller. A
+// newestFirst orders Pods by creation, and Pods of one second by name.
+func newestFirst(a, b *corev1.Pod) int {
+	if c := b.CreationTimestamp.Compare(a.CreationTimestamp.Time); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.Name, b.Name)
+}
+
+// homePods returns the Pods of the home that serves cg, newest first and at
+// most maxCallerGrants of them. They are the ready Pods that spec.home's
+// podSelector selects in the grants Secret's namespace. A set audience that
+// is not the home's node ID selects none.
+//
+// A tenant writes spec.home, so nothing in it is believed until the grants
+// Secret opts in to cg and holds its grant. Without that, a caller could
+// have a grant signed for a home that never agreed to cg, or learn the Pod
+// addresses of any namespace. It gets no grant instead, as a CapacityGrant
+// with no running Pod does, and the CapacityGrant's status says why. Both
+// reads go to the API server, since the controller caches neither Secrets
+// nor Pods that are not grant Pods. They come after the caller is known and
+// limited.
+func (h *Handler) homePods(ctx context.Context, cg *v1alpha1.CapacityGrant, audience string) ([]*corev1.Pod, error) {
+	home := cg.Spec.Home
+	if audience != "" && audience != home.NodeID {
+		return nil, nil
+	}
+	selector, err := labels.ValidatedSelectorFromSet(home.PodSelector)
+	if err != nil {
+		return nil, refuse(http.StatusUnprocessableEntity, reasonInvalidSpec, err)
+	}
+	// An empty selector selects every Pod. The CRD refuses one.
+	if selector.Empty() {
+		return nil, refuse(http.StatusUnprocessableEntity, reasonInvalidSpec, errNoPodSelector)
+	}
+	held, err := h.homes.Get(ctx, cg)
+	switch {
+	case errors.Is(err, homesecret.ErrNotAllowed), errors.Is(err, homesecret.ErrNotFound):
+		h.log.V(2).Info("Issued no caller grants, the home does not hold the grant", "namespace", cg.Namespace, "capacityGrant", cg.Name, "cause", err)
+		return nil, nil
+	case err != nil:
+		return nil, unavailable(err)
+	case held == "":
+		return nil, nil
+	}
+
+	list := &corev1.PodList{}
+	if err := h.live.List(ctx, list, client.InNamespace(home.GrantsSecret.Namespace), client.MatchingLabelsSelector{Selector: selector}); err != nil {
+		return nil, unavailable(err)
+	}
+	pods := make([]*corev1.Pod, 0, len(list.Items))
+	for i := range list.Items {
+		pod := &list.Items[i]
+		if pod.DeletionTimestamp != nil || pod.Status.PodIP == "" || !podReady(pod) {
+			continue
+		}
+		pods = append(pods, pod)
+	}
+	slices.SortFunc(pods, newestFirst)
+	return pods[:min(len(pods), maxCallerGrants)], nil
+}
+
+// podReady reports whether the Ready condition of pod is True.
+func podReady(pod *corev1.Pod) bool {
+	return slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+	})
+}
+
+// callerGrant mints the grant a caller presents to the Pod at podIP, from
+// the current spec of cg, with the same grant UID and audience as the Pod's
+// own, which id holds. fiberd keeps each Pod on the grant it was built from
+// and runs a Clone under it, so a Pod of an older spec accepts this grant
+// too, unless it names another caller. A
 // callerThumbprint change therefore moves callers only to new Pods. It
 // rolls the Deployment, and an old Pod refuses the grant minted here for
-// the new key until the rollout replaces it. exception is what
-// holdsException said of cg.
-func (h *Handler) callerGrant(cg *v1alpha1.CapacityGrant, pod *corev1.Pod, exception bool, now time.Time) (callerGrant, error) {
-	g, err := GrantFromSpec(cg, PodIdentity{UID: string(pod.UID), Name: pod.Name}, exception, now, h.lease)
+// the new key until the rollout replaces it. A home refuses it only until
+// the reconciler's rewritten grant reaches its grants directory. exception
+// is what holdsException said of cg.
+func (h *Handler) callerGrant(cg *v1alpha1.CapacityGrant, id PodIdentity, podIP string, exception bool, now time.Time) (callerGrant, error) {
+	g, err := GrantFromSpec(cg, id, exception, now, h.lease)
 	if err != nil {
 		return callerGrant{}, refuse(http.StatusUnprocessableEntity, reasonInvalidSpec, err)
 	}
@@ -232,7 +311,7 @@ func (h *Handler) callerGrant(cg *v1alpha1.CapacityGrant, pod *corev1.Pod, excep
 		return callerGrant{}, refuse(http.StatusInternalServerError, reasonMintFailed, err)
 	}
 	return callerGrant{
-		grantAnswer: newAnswer(token, pod, now, g.LeaseExpiry),
-		Address:     net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(int(podtemplate.PortGRPC))),
+		grantAnswer: newAnswer(token, id, now, g.LeaseExpiry),
+		Address:     net.JoinHostPort(podIP, strconv.Itoa(int(podtemplate.PortGRPC))),
 	}, nil
 }

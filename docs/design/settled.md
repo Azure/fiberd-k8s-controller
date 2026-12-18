@@ -10,9 +10,10 @@ These decisions are closed. State them as facts. A change to one changes this pa
 
 ## Grants
 
-- One CapacityGrant makes one Deployment with one replica and one Service.
-- The grant UID is the Pod UID, and the audience is the Pod name.
-- Every spec change rolls the Pods ([what rolls a Pod](controller.md#what-rolls-a-pod)).
+- One CapacityGrant makes one Deployment with one replica and one Service, unless `spec.home` names a [shared home](controller.md#shared-homes). Then it makes neither.
+- The grant UID is the Pod UID, and the audience is the Pod name. On a shared home they are the CapacityGrant UID and the home's node ID.
+- Every spec change rolls the Pods ([what rolls a Pod](controller.md#what-rolls-a-pod)). On a shared home the fields that reach the grant's fixed claims cannot change.
+- The controller writes a grant only into a Secret that opts in to the CapacityGrant's namespace.
 - Status holds `observedGeneration`, the `Ready` and `Progressing` conditions, and `resolvedImage`. Nothing per Pod goes in status.
 - `spec.callerThumbprint` is the RFC 7638 thumbprint of the caller's public key. A grant has one caller identity.
 - `spec.runtime` is required and has no default.

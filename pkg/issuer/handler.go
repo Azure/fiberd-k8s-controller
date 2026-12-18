@@ -19,6 +19,7 @@ import (
 
 	"github.com/Azure/fiberd/pkg/grant"
 
+	"github.com/Azure/fiberd-k8s-controller/pkg/homesecret"
 	"github.com/Azure/fiberd-k8s-controller/pkg/workload"
 )
 
@@ -122,7 +123,8 @@ type Config struct {
 
 	// Live reads from the API server. Every replica serves while only the
 	// leader reconciles, so a cached object can be older than the Pod that
-	// depends on it.
+	// depends on it. It also reads a home's grants Secret and Pods, which no
+	// cache holds.
 	Live client.Reader
 
 	// Workload traces a Pod back to its CapacityGrant.
@@ -155,6 +157,7 @@ type Handler struct {
 	live           client.Reader
 	fresh          client.Reader
 	workload       workload.Workload
+	homes          *homesecret.Store
 	limits         *limiter
 	serviceAccount string
 	lease          time.Duration
@@ -172,6 +175,7 @@ func NewHandler(c Config) *Handler {
 		live:           c.Live,
 		fresh:          workload.CacheThenLive(c.Cache, c.Live),
 		workload:       c.Workload,
+		homes:          &homesecret.Store{Reader: c.Live},
 		limits:         newLimiter(c.Limits, c.Clock),
 		serviceAccount: c.ServiceAccount,
 		lease:          c.Lease,

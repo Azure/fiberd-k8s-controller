@@ -33,6 +33,7 @@ manifests:
 	$(CONTROLLER_GEN) crd:generateEmbeddedObjectMeta=true paths="./api/..." output:crd:artifacts:config=config/crd/bases
 	$(CONTROLLER_GEN) rbac:roleName=fiberd-k8s-controller paths="./cmd/...;./pkg/controller/..." output:rbac:artifacts:config=config/rbac/controller
 	$(CONTROLLER_GEN) rbac:roleName=fiberd-k8s-controller-tenant paths="./pkg/workload/..." output:rbac:artifacts:config=config/rbac/tenant
+	$(CONTROLLER_GEN) rbac:roleName=fiberd-k8s-controller-home paths="./pkg/homesecret/..." output:rbac:artifacts:config=config/rbac/home
 
 generate:
 	$(CONTROLLER_GEN) object paths="./api/..."

@@ -106,6 +106,41 @@ const (
 	// alone.
 	ReasonServiceConflict = "ServiceConflict"
 
+	// ReasonHomeGrantWritten means the grant of a CapacityGrant with spec.home is in the
+	// home's grants Secret. The home may not have admitted it yet.
+	ReasonHomeGrantWritten = "HomeGrantWritten"
+
+	// ReasonHomeNotAllowed means the grants Secret that spec.home names does not opt in to
+	// the grant. Nothing is written until it does.
+	ReasonHomeNotAllowed = "HomeNotAllowed"
+
+	// ReasonHomeNotFound means the grants Secret that spec.home names does not exist.
+	ReasonHomeNotFound = "HomeNotFound"
+
+	// ReasonHomeNotWritable means the API server refused the write of the grant into the grants
+	// Secret that spec.home names, which is full or immutable.
+	ReasonHomeNotWritable = "HomeNotWritable"
+
+	// LabelSharedHome marks a Secret as the grants Secret of a home that serves CapacityGrants
+	// with spec.home. Only LabelSharedHomeValue opts in.
+	LabelSharedHome = "fiberd.io/shared-home"
+
+	// LabelSharedHomeValue is the only value of LabelSharedHome that opts in.
+	LabelSharedHomeValue = "true"
+
+	// AnnotationAllowedNamespaces on a grants Secret lists, comma-separated, the namespaces
+	// whose CapacityGrants may write their grant there. * allows every namespace.
+	AnnotationAllowedNamespaces = "fiberd.io/allowed-namespaces"
+
+	// AnnotationHomeNodeID on a grants Secret is the node ID of the home that mounts it. A
+	// CapacityGrant's spec.home.nodeID must equal it.
+	AnnotationHomeNodeID = "fiberd.io/node-id"
+
+	// HomeGrantKeySuffix ends the key of a grant in a grants Secret, which is the
+	// CapacityGrant's UID followed by it. fiberd reads only *.jwt files in its grants
+	// directory.
+	HomeGrantKeySuffix = ".jwt"
+
 	// Finalizer keeps a grant until the controller has cleaned up what it created.
 	Finalizer = "fiberd.io/finalizer"
 )

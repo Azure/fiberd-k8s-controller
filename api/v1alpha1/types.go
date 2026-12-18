@@ -32,8 +32,13 @@ func RuntimeLabel(rt Runtime) string {
 // CapacityGrantSpec describes the capacity a tenant asks for and the Pod that holds it.
 //
 // +kubebuilder:validation:XValidation:rule="!has(self.helperImage) || self.runtime == 'hyperlight'",message="helperImage is allowed only for runtime hyperlight",fieldPath=".helperImage",reason="FieldValueForbidden"
-// +kubebuilder:validation:XValidation:rule="self.runtime != 'hyperlight' || has(self.helperImage)",message="runtime hyperlight needs helperImage, fiberd does not start without its helper",fieldPath=".helperImage",reason="FieldValueRequired"
+// +kubebuilder:validation:XValidation:rule="has(self.home) || self.runtime != 'hyperlight' || has(self.helperImage)",message="runtime hyperlight needs helperImage, fiberd does not start without its helper",fieldPath=".helperImage",reason="FieldValueRequired"
 // +kubebuilder:validation:XValidation:rule="!has(self.zygote.registry) || self.runtime != 'hyperlight' || has(self.zygote.sealKeySecretName)",message="runtime hyperlight with zygote.registry needs zygote.sealKeySecretName, the pulled snapshot is sealed",fieldPath=".zygote.sealKeySecretName",reason="FieldValueRequired"
+// +kubebuilder:validation:XValidation:rule="has(self.home) || has(self.podTemplate)",message="podTemplate is required without spec.home",fieldPath=".podTemplate",reason="FieldValueRequired"
+// +kubebuilder:validation:XValidation:rule="!has(self.home) || !has(self.podTemplate)",message="podTemplate is not allowed with spec.home, the operator runs the home's Pods",fieldPath=".podTemplate",reason="FieldValueForbidden"
+// +kubebuilder:validation:XValidation:rule="!has(self.home) || !has(self.helperImage)",message="helperImage is not allowed with spec.home, the operator runs the home's Pods",fieldPath=".helperImage",reason="FieldValueForbidden"
+// +kubebuilder:validation:XValidation:rule="has(self.home) == has(oldSelf.home)",message="spec.home cannot be added or removed, recreate the CapacityGrant instead",fieldPath=".home",reason="FieldValueForbidden"
+// +kubebuilder:validation:XValidation:rule="!has(self.home) || !has(oldSelf.home) || (self.home.nodeID == oldSelf.home.nodeID && self.home.grantsSecret == oldSelf.home.grantsSecret && self.zygote.digest == oldSelf.zygote.digest && self.fibers == oldSelf.fibers && self.runtime == oldSelf.runtime && has(self.writeBudget) == has(oldSelf.writeBudget) && (!has(self.writeBudget) || self.writeBudget == oldSelf.writeBudget))",message="a grant with spec.home keeps its UID for life and fiberd refuses a redelivered grant whose claims change, so home.nodeID, home.grantsSecret, zygote.digest, fibers, runtime and writeBudget are fixed, recreate the CapacityGrant instead",fieldPath=".home",reason="FieldValueForbidden"
 type CapacityGrantSpec struct {
 	// zygote is the program every fiber of the grant is cloned from.
 	// +required
@@ -62,8 +67,8 @@ type CapacityGrantSpec struct {
 	// +required
 	Runtime Runtime `json:"runtime,omitempty"`
 
-	// helperImage is the image the Hyperlight helper comes from. Runtime hyperlight needs it,
-	// and no other runtime accepts it. The image holds an executable /fiberd-helper/helper,
+	// helperImage is the image the Hyperlight helper comes from. Runtime hyperlight needs it
+	// unless home is set, and nothing else accepts it. The image holds an executable /fiberd-helper/helper,
 	// and optionally /fiberd-helper/guest. An init container copies /fiberd-helper into the
 	// Pod, and fiberd runs the helper from /var/run/fiberd/helper/helper in the fiberd
 	// container, not on the image's base. The init container runs the image itself, so cp
@@ -80,11 +85,12 @@ type CapacityGrantSpec struct {
 	// +kubebuilder:validation:MaxLength=456
 	HelperImage string `json:"helperImage,omitempty"`
 
-	// podTemplate is the template of the grant Pod, written as in a Deployment.
+	// podTemplate is the template of the grant Pod, written as in a Deployment. It is
+	// required without home and not allowed with it.
 	// It holds exactly one container named fiberd.
 	// The validation rules list the fields a tenant may not set. The fiberd container must
 	// also set a memory limit.
-	// +required
+	// +optional
 	// +kubebuilder:validation:XValidation:rule="has(self.spec)",message="podTemplate.spec is required",fieldPath=".spec",reason="FieldValueRequired"
 	// +kubebuilder:validation:XValidation:rule="!has(self.spec) || (self.spec.containers.size() == 1 && self.spec.containers[0].name == 'fiberd')",message="podTemplate.spec.containers must hold exactly one container named fiberd",fieldPath=".spec.containers",reason="FieldValueInvalid"
 	// +kubebuilder:validation:XValidation:rule="!has(self.spec) || self.spec.containers.size() == 0 || !has(self.spec.containers[0].command)",message="the fiberd container's command is the image entrypoint, which runs fiberd",fieldPath=".spec.containers",reason="FieldValueForbidden"
@@ -103,7 +109,74 @@ type CapacityGrantSpec struct {
 	// +kubebuilder:validation:XValidation:rule="!has(self.spec) || (!has(self.spec.hostAliases) && !has(self.spec.dnsConfig) && !has(self.spec.runtimeClassName))",message="podTemplate.spec.hostAliases, dnsConfig and runtimeClassName are not allowed, fiberd resolves its issuer through the cluster DNS and runs its own runtimes",fieldPath=".spec",reason="FieldValueForbidden"
 	// +kubebuilder:validation:XValidation:rule="!has(self.spec) || ((!has(self.spec.securityContext) || (!has(self.spec.securityContext.seLinuxOptions) && !has(self.spec.securityContext.windowsOptions))) && (self.spec.containers.size() == 0 || !has(self.spec.containers[0].securityContext) || (!has(self.spec.containers[0].securityContext.seLinuxOptions) && !has(self.spec.containers[0].securityContext.windowsOptions))))",message="podTemplate seLinuxOptions and windowsOptions are not allowed, they would unconfine a container that already holds SYS_ADMIN",fieldPath=".spec",reason="FieldValueForbidden"
 	// +kubebuilder:validation:XValidation:rule="!has(self.spec) || self.spec.containers.size() == 0 || !has(self.spec.containers[0].securityContext) || !has(self.spec.containers[0].securityContext.privileged) || !self.spec.containers[0].securityContext.privileged",message="podTemplate.spec.containers[0].securityContext.privileged is not allowed, nothing runs privileged",fieldPath=".spec.containers",reason="FieldValueForbidden"
-	PodTemplate corev1.PodTemplateSpec `json:"podTemplate"`
+	PodTemplate corev1.PodTemplateSpec `json:"podTemplate,omitzero"`
+
+	// home names a fiberd home that the cluster operator runs and that serves this grant
+	// beside the grants of other CapacityGrants, possibly of other namespaces. With it the
+	// controller creates no Deployment and no Service. It signs the grant with the
+	// CapacityGrant's UID as the grant UID and home.nodeID as the audience, and writes it into
+	// the home's grants Secret, which must opt in to this namespace. podTemplate and
+	// helperImage are not allowed with it. The zygote's command, registry and
+	// sealKeySecretName are still checked at admission but have no effect, since the operator
+	// configures the home. home cannot be added or
+	// removed. While it is set, home.nodeID, home.grantsSecret, zygote.digest, fibers, runtime
+	// and writeBudget are fixed, since the grant keeps one UID and fiberd refuses a redelivered
+	// grant whose claims other than the lease and the caller change.
+	// +optional
+	Home *HomeSpec `json:"home,omitempty"`
+}
+
+// HomeSpec names a fiberd home that serves the grant, and where its grants and Pods are.
+type HomeSpec struct {
+	// nodeID is the home's -node-id. It becomes the grant's audience, and the home admits only
+	// grants whose audience is its node ID. The grants Secret must carry it as its
+	// fiberd.io/node-id annotation.
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	NodeID string `json:"nodeID"`
+
+	// grantsSecret is the Secret the home mounts as its -grants-dir. The controller writes the
+	// grant there under the key <CapacityGrant UID>.jwt and removes it when the CapacityGrant
+	// is deleted. The Secret must carry the label fiberd.io/shared-home: "true", the
+	// annotation fiberd.io/node-id equal to nodeID, and the annotation
+	// fiberd.io/allowed-namespaces, a comma-separated list of namespaces or *, that names this
+	// CapacityGrant's namespace.
+	// +required
+	GrantsSecret HomeSecretReference `json:"grantsSecret"`
+
+	// podSelector holds the labels of the home's Pods, in the grants Secret's namespace. A
+	// caller that asks for this grant's grants gets one per running Pod it selects.
+	// +required
+	// +kubebuilder:validation:MinProperties=1
+	// +kubebuilder:validation:MaxProperties=16
+	PodSelector map[string]string `json:"podSelector"`
+
+	// serverName is the DNS name the home's serving certificate carries, which a caller
+	// verifies whatever address it dials.
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	ServerName string `json:"serverName"`
+}
+
+// HomeSecretReference names the grants Secret of a home.
+type HomeSecretReference struct {
+	// namespace is the Secret's namespace, where the home runs.
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Namespace string `json:"namespace"`
+
+	// name is the Secret's name.
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	Name string `json:"name"`
 }
 
 // ZygoteSpec names the zygote of a grant and how fiberd starts it. Exactly one of command

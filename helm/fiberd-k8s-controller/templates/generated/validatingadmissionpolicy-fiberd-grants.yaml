@@ -80,7 +80,7 @@ spec:
     message: a podTemplate env name must match ^FIBERD_TENANT_[A-Z0-9_]+$
     messageExpression: '''env '' + variables.outsideEnv[0] + '' must match '' + variables.envNamePattern'
     reason: Forbidden
-  - expression: '!has(variables.container.ports) || variables.container.ports.all(p,
+  - expression: '!variables.hasPod || !has(variables.container.ports) || variables.container.ports.all(p,
       (!has(p.hostPort) || p.hostPort == 0) && (!has(p.hostIP) || p.hostIP.size()
       == 0))'
     message: podTemplate container ports must not set a nonzero hostPort or nonempty
@@ -135,11 +135,15 @@ spec:
       '' + object.metadata.namespace'
     reason: Forbidden
   variables:
+  - expression: has(object.spec.podTemplate)
+    name: hasPod
   - expression: object.spec.podTemplate.spec.containers[0]
     name: container
-  - expression: 'has(variables.container.args) ? variables.container.args : []'
+  - expression: 'variables.hasPod && has(variables.container.args) ? variables.container.args
+      : []'
     name: args
-  - expression: 'has(variables.container.image) ? variables.container.image : '''''
+  - expression: 'variables.hasPod && has(variables.container.image) ? variables.container.image
+      : '''''
     name: image
   - expression: 'has(object.spec.helperImage) ? object.spec.helperImage : '''''
     name: helperImage
@@ -172,12 +176,12 @@ spec:
     name: relativeGuests
   - expression: '''^FIBERD_TENANT_[A-Z0-9_]+$'''
     name: envNamePattern
-  - expression: 'has(variables.container.env) ? variables.container.env.map(e, e.name)
-      : []'
+  - expression: 'variables.hasPod && has(variables.container.env) ? variables.container.env.map(e,
+      e.name) : []'
     name: envNames
   - expression: variables.envNames.filter(n, !n.matches(variables.envNamePattern))
     name: outsideEnv
-  - expression: 'has(object.spec.podTemplate.spec.volumes) ? object.spec.podTemplate.spec.volumes
+  - expression: 'variables.hasPod && has(object.spec.podTemplate.spec.volumes) ? object.spec.podTemplate.spec.volumes
       : []'
     name: volumes
   - expression: variables.volumes.filter(v, !(has(v.emptyDir) || has(v.configMap)
@@ -185,9 +189,9 @@ spec:
       || has(v.ephemeral)))
     name: deniedVolumes
   - expression: |-
-      (has(variables.container.volumeMounts) ? variables.container.volumeMounts.map(m, m.mountPath) : [])
-      + (has(variables.container.volumeDevices) ? variables.container.volumeDevices.map(d, d.devicePath) : [])
-      + ((has(variables.container.terminationMessagePath) && variables.container.terminationMessagePath != '') ? [variables.container.terminationMessagePath] : [])
+      (variables.hasPod && has(variables.container.volumeMounts) ? variables.container.volumeMounts.map(m, m.mountPath) : [])
+      + (variables.hasPod && has(variables.container.volumeDevices) ? variables.container.volumeDevices.map(d, d.devicePath) : [])
+      + ((variables.hasPod && has(variables.container.terminationMessagePath) && variables.container.terminationMessagePath != '') ? [variables.container.terminationMessagePath] : [])
     name: mountPaths
   - expression: '[''/config'', ''/data'', ''/secrets'']'
     name: mountRoots
@@ -203,12 +207,12 @@ spec:
     name: ownedVolumes
   - expression: |-
       variables.volumes.map(v, v.name)
-      + (has(variables.container.volumeMounts) ? variables.container.volumeMounts.map(m, m.name) : [])
-      + (has(variables.container.volumeDevices) ? variables.container.volumeDevices.map(d, d.name) : [])
+      + (variables.hasPod && has(variables.container.volumeMounts) ? variables.container.volumeMounts.map(m, m.name) : [])
+      + (variables.hasPod && has(variables.container.volumeDevices) ? variables.container.volumeDevices.map(d, d.name) : [])
     name: volumeNames
   - expression: |-
-      ((has(object.spec.podTemplate.metadata) && has(object.spec.podTemplate.metadata.labels)) ? object.spec.podTemplate.metadata.labels.map(k, k) : [])
-      + ((has(object.spec.podTemplate.metadata) && has(object.spec.podTemplate.metadata.annotations)) ? object.spec.podTemplate.metadata.annotations.map(k, k) : [])
+      ((variables.hasPod && has(object.spec.podTemplate.metadata) && has(object.spec.podTemplate.metadata.labels)) ? object.spec.podTemplate.metadata.labels.map(k, k) : [])
+      + ((variables.hasPod && has(object.spec.podTemplate.metadata) && has(object.spec.podTemplate.metadata.annotations)) ? object.spec.podTemplate.metadata.annotations.map(k, k) : [])
     name: templateKeys
   - expression: '[''fiberd.io/'', ''container.apparmor.security.beta.kubernetes.io/'',
       ''seccomp.security.alpha.kubernetes.io/'', ''container.seccomp.security.alpha.kubernetes.io/'',
