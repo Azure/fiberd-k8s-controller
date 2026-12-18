@@ -12,31 +12,42 @@ import (
 )
 
 // holdsException reports whether the namespace of cg holds the exception for
+// the runtime of cg, as HoldsException decides it from the API server. A
+// read that fails is a refusal, so no grant is signed on a decision that was
+// not made.
+func (h *Handler) holdsException(ctx context.Context, cg *v1alpha1.CapacityGrant) (bool, error) {
+	held, err := HoldsException(ctx, h.live, cg)
+	if err != nil {
+		return false, unavailable(err)
+	}
+	return held, nil
+}
+
+// HoldsException reports whether the namespace of cg holds the exception for
 // the runtime of cg. A runtime that isolates tenants needs no exception, so
-// nothing is read for it. Both objects come from the API server, so a label
+// nothing is read for it. live should read from the API server, so a label
 // removed a moment ago counts at once.
 //
 // Admission holds only when a grant is written, so this repeats its decision
 // when a grant is signed. A missing Namespace or GrantPolicy means no
-// exception. Any other read error is a refusal, so no grant is signed on a
-// decision that was not made.
-func (h *Handler) holdsException(ctx context.Context, cg *v1alpha1.CapacityGrant) (bool, error) {
+// exception. Any other read error is returned.
+func HoldsException(ctx context.Context, live client.Reader, cg *v1alpha1.CapacityGrant) (bool, error) {
 	if !needsException(cg.Spec.Runtime) {
 		return false, nil
 	}
 	ns := &corev1.Namespace{}
-	switch err := h.live.Get(ctx, client.ObjectKey{Name: cg.Namespace}, ns); {
+	switch err := live.Get(ctx, client.ObjectKey{Name: cg.Namespace}, ns); {
 	case apierrors.IsNotFound(err):
 		return false, nil
 	case err != nil:
-		return false, unavailable(err)
+		return false, err
 	}
 	policy := &v1alpha1.GrantPolicy{}
-	switch err := h.live.Get(ctx, client.ObjectKey{Name: v1alpha1.GrantPolicyName}, policy); {
+	switch err := live.Get(ctx, client.ObjectKey{Name: v1alpha1.GrantPolicyName}, policy); {
 	case apierrors.IsNotFound(err):
 		return false, nil
 	case err != nil:
-		return false, unavailable(err)
+		return false, err
 	}
 	return exceptionHeld(ns.Labels, policy.Spec.Runtimes, cg.Spec.Runtime), nil
 }
