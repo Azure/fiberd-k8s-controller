@@ -34,8 +34,9 @@ const hashLen = 16
 // grant. Quantity.MarshalJSON has a value receiver and writes nothing
 // back. An unset budget serializes as null.
 //
-// HelperImage is omitted while empty, so the hash of a grant on another
-// runtime is the one it had before the field existed.
+// HelperImage and EndpointMode are omitted while
+// empty, and EndpointModeDirect normalizes to empty, so the hash of an
+// existing direct grant is unchanged.
 type hashInput struct {
 	Namespace        string                 `json:"namespace"`
 	Zygote           v1alpha1.ZygoteSpec    `json:"zygote"`
@@ -45,7 +46,15 @@ type hashInput struct {
 	Runtime          v1alpha1.Runtime       `json:"runtime"`
 	Image            string                 `json:"image"`
 	HelperImage      string                 `json:"helperImage,omitempty"`
+	EndpointMode     v1alpha1.EndpointMode  `json:"endpointMode,omitempty"`
 	PodTemplate      corev1.PodTemplateSpec `json:"podTemplate"`
+}
+
+func endpointModeForHash(m v1alpha1.EndpointMode) v1alpha1.EndpointMode {
+	if m == v1alpha1.EndpointModeDirect {
+		return ""
+	}
+	return m
 }
 
 // Hash is a stable hash over the fields that change the grant or the Pod,
@@ -65,6 +74,7 @@ func Hash(cg *v1alpha1.CapacityGrant, image string) (string, error) {
 		Runtime:          cg.Spec.Runtime,
 		Image:            image,
 		HelperImage:      cg.Spec.HelperImage,
+		EndpointMode:     endpointModeForHash(cg.Spec.EndpointMode),
 		PodTemplate:      cg.Spec.PodTemplate,
 	}
 	raw, err := json.Marshal(in)

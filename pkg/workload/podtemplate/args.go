@@ -101,11 +101,15 @@ func checkArgs(fld *field.Path, args []string) field.ErrorList {
 // wins, as Go's flag package reads flags, and an empty value sets none, which
 // is fiberd's own test.
 func engineSet(args []string) bool {
-	set := false
-	for _, arg := range args {
-		if name, value, _ := strings.Cut(strings.TrimLeft(arg, "-"), "="); name == engineFlag {
-			set = value != ""
+	_, value := lastFlag(args, engineFlag)
+	return value != ""
+}
+
+func lastFlag(args []string, name string) (int, string) {
+	for i := len(args) - 1; i >= 0; i-- {
+		if flag, value, _ := strings.Cut(strings.TrimLeft(args[i], "-"), "="); flag == name {
+			return i, value
 		}
 	}
-	return set
+	return -1, ""
 }

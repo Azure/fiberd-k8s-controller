@@ -40,6 +40,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/Azure/fiberd-k8s-controller/api/v1alpha1"
+	"github.com/Azure/fiberd/pkg/endpoint"
 )
 
 // The fiberd container and what the overlay adds to the Pod.
@@ -52,6 +53,12 @@ const (
 
 	// PortNameGRPC names PortGRPC on the container.
 	PortNameGRPC = "grpc"
+
+	// PortHandoff is the port fiberd serves caller connections on for handoff grants.
+	PortHandoff int32 = 8485
+
+	// PortNameHandoff names PortHandoff on the container.
+	PortNameHandoff = "handoff"
 
 	stateVolume     = "fiberd-state"
 	stateDir        = "/var/lib/fiberd"
@@ -200,6 +207,7 @@ func Build(cg *v1alpha1.CapacityGrant, image, serviceName string, opts Options) 
 	if len(errs) == 0 {
 		errs = append(errs, checkHelperImage(specPath.Child("helperImage"), rt, cg.Spec.HelperImage)...)
 		errs = append(errs, checkSealKey(specPath.Child("zygote", "sealKeySecretName"), rt, cg.Spec.Zygote)...)
+		errs = append(errs, checkEndpointMode(specPath.Child("endpointMode"), rt, cg.Spec.EndpointMode, opts.EndpointFamily)...)
 	}
 	zArgs, zErrs := zygoteArgs(specPath.Child("zygote"), cg.Spec.Zygote)
 	errs = append(errs, zErrs...)
@@ -215,9 +223,14 @@ func Build(cg *v1alpha1.CapacityGrant, image, serviceName string, opts Options) 
 	cPath := podPath.Child("containers").Index(0)
 	c := &tmpl.Spec.Containers[0]
 	errs = append(errs, checkArgs(cPath.Child("args"), c.Args)...)
+	if cg.Spec.EndpointMode == v1alpha1.EndpointModeHandoff && (rt == v1alpha1.RuntimeProc || rt == v1alpha1.RuntimeRunc) {
+		if i, registry := lastFlag(c.Args, "delta-registry"); registry != "" {
+			errs = append(errs, field.Forbidden(cPath.Child("args").Index(i), "registry mobility is not supported with handoff on "+string(rt)))
+		}
+	}
 	errs = append(errs, checkVolumes(podPath, &tmpl.Spec)...)
 	errs = append(errs, checkEnv(cPath.Child("env"), c.Env)...)
-	errs = append(errs, checkPorts(cPath.Child("ports"), c.Ports)...)
+	errs = append(errs, checkPorts(cPath.Child("ports"), cg.Spec.EndpointMode, c.Ports)...)
 	errs = append(errs, checkProbes(cPath, c)...)
 	device := hyperlightDevice(rt, opts.HyperlightDeviceResource)
 	errs = append(errs, checkDevice(cPath.Child("resources"), c.Resources, device)...)
@@ -238,8 +251,11 @@ func Build(cg *v1alpha1.CapacityGrant, image, serviceName string, opts Options) 
 	c.Image = image
 	c.Env = append(c.Env, podEnv()...)
 	c.Env = append(c.Env, caEnv())
-	c.Args = append(c.Args, controllerArgs(rt, zArgs, opts)...)
+	c.Args = append(c.Args, controllerArgs(rt, cg.Spec.EndpointMode, zArgs, opts)...)
 	c.Ports = append(c.Ports, corev1.ContainerPort{Name: PortNameGRPC, ContainerPort: PortGRPC, Protocol: corev1.ProtocolTCP})
+	if cg.Spec.EndpointMode == v1alpha1.EndpointModeHandoff {
+		c.Ports = append(c.Ports, corev1.ContainerPort{Name: PortNameHandoff, ContainerPort: PortHandoff, Protocol: corev1.ProtocolTCP})
+	}
 	c.VolumeMounts = append(c.VolumeMounts,
 		corev1.VolumeMount{Name: stateVolume, MountPath: stateDir},
 		corev1.VolumeMount{Name: grantsVolume, MountPath: grantsDir},
@@ -270,6 +286,27 @@ func checkRuntime(fld *field.Path, rt v1alpha1.Runtime) field.ErrorList {
 	}
 	return field.ErrorList{field.NotSupported(fld, rt, []v1alpha1.Runtime{
 		v1alpha1.RuntimeProc, v1alpha1.RuntimeRunc, v1alpha1.RuntimeGvisor, v1alpha1.RuntimeHyperlight,
+	})}
+}
+
+// checkEndpointMode refuses an unknown endpoint mode, handoff on gVisor, or
+// handoff when the controller's endpoint family is unix (where fiberd skips
+// Pod-IP discovery and would advertise 127.0.0.1:8485 to remote callers).
+func checkEndpointMode(fld *field.Path, rt v1alpha1.Runtime, m v1alpha1.EndpointMode, family endpoint.Family) field.ErrorList {
+	switch m {
+	case "", v1alpha1.EndpointModeDirect:
+		return nil
+	case v1alpha1.EndpointModeHandoff:
+		if rt == v1alpha1.RuntimeGvisor {
+			return field.ErrorList{field.Forbidden(fld, "endpointMode handoff is not supported on runtime gvisor")}
+		}
+		if family == endpoint.Unix {
+			return field.ErrorList{field.Forbidden(fld, "endpointMode handoff requires endpoint family inet4 or inet6, got unix")}
+		}
+		return nil
+	}
+	return field.ErrorList{field.NotSupported(fld, m, []v1alpha1.EndpointMode{
+		v1alpha1.EndpointModeDirect, v1alpha1.EndpointModeHandoff,
 	})}
 }
 
@@ -408,9 +445,11 @@ func checkReservedKeys(fld *field.Path, keys map[string]string) field.ErrorList 
 	return errs
 }
 
-// checkPorts refuses host bindings and conflicts with fiberd's gRPC port.
-func checkPorts(fld *field.Path, ports []corev1.ContainerPort) field.ErrorList {
+// checkPorts refuses host bindings and conflicts with fiberd's gRPC port
+// or, in handoff mode, its handoff port.
+func checkPorts(fld *field.Path, mode v1alpha1.EndpointMode, ports []corev1.ContainerPort) field.ErrorList {
 	var errs field.ErrorList
+	handoff := mode == v1alpha1.EndpointModeHandoff
 	for i, p := range ports {
 		if p.HostPort != 0 {
 			errs = append(errs, field.Forbidden(fld.Index(i).Child("hostPort"), "host port bindings are not allowed"))
@@ -418,10 +457,11 @@ func checkPorts(fld *field.Path, ports []corev1.ContainerPort) field.ErrorList {
 		if p.HostIP != "" {
 			errs = append(errs, field.Forbidden(fld.Index(i).Child("hostIP"), "host port bindings are not allowed"))
 		}
-		if p.Name == PortNameGRPC {
+		if p.Name == PortNameGRPC || (handoff && p.Name == PortNameHandoff) {
 			errs = append(errs, field.Duplicate(fld.Index(i).Child("name"), p.Name))
 		}
-		if p.ContainerPort == PortGRPC && (p.Protocol == "" || p.Protocol == corev1.ProtocolTCP) {
+		tcp := p.Protocol == "" || p.Protocol == corev1.ProtocolTCP
+		if tcp && (p.ContainerPort == PortGRPC || (handoff && p.ContainerPort == PortHandoff)) {
 			errs = append(errs, field.Duplicate(fld.Index(i).Child("containerPort"), p.ContainerPort))
 		}
 	}

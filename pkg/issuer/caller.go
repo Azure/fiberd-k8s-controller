@@ -169,21 +169,21 @@ func (h *Handler) callerOf(r *http.Request) (string, error) {
 
 // runningPods returns the Pods of cg a caller can Clone from, read from the
 // cache, newest first and at most maxCallerGrants of them. A Pod of an
-// older spec is one, since it serves until the rollout replaces it. A
-// terminating Pod is not, and neither is a Pod that does not run yet or
-// that cg does not own, checked by the same walk as a Pod's own request. A
-// set audience keeps only the Pod of that name.
+// older spec can serve until the rollout replaces it, provided its endpoint
+// mode still matches. Terminating, non-running and unowned Pods are excluded.
+// A set audience keeps only the Pod of that name.
 func (h *Handler) runningPods(ctx context.Context, cg *v1alpha1.CapacityGrant, audience string) ([]*corev1.Pod, error) {
 	list := &corev1.PodList{}
 	if err := h.cache.List(ctx, list, client.InNamespace(cg.Namespace), client.MatchingLabels(workload.SelectorLabels(cg))); err != nil {
 		return nil, unavailable(err)
 	}
 	pods := make([]*corev1.Pod, 0, len(list.Items))
+	handoff := cg.Spec.EndpointMode == v1alpha1.EndpointModeHandoff
 	for i := range list.Items {
 		pod := &list.Items[i]
 		if (audience != "" && pod.Name != audience) || pod.DeletionTimestamp != nil ||
 			pod.Status.Phase != corev1.PodRunning || pod.Status.PodIP == "" ||
-			pod.Spec.ServiceAccountName != h.serviceAccount {
+			pod.Spec.ServiceAccountName != h.serviceAccount || podtemplate.HasHandoffListener(pod) != handoff {
 			continue
 		}
 		pods = append(pods, pod)
@@ -217,7 +217,7 @@ func (h *Handler) runningPods(ctx context.Context, cg *v1alpha1.CapacityGrant, a
 // callerGrant mints the grant of pod from the current spec of cg, with the
 // same grant UID and audience as the Pod's own. fiberd keeps each Pod on
 // the grant it was built from and runs a Clone under it, so a Pod of an
-// older spec accepts this grant too, unless it names another caller. A
+// compatible older spec accepts this grant too, unless it names another caller. A
 // callerThumbprint change therefore moves callers only to new Pods. It
 // rolls the Deployment, and an old Pod refuses the grant minted here for
 // the new key until the rollout replaces it. exception is what

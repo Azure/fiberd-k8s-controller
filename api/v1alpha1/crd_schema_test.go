@@ -162,6 +162,8 @@ var specRules = []string{
 	"!has(self.helperImage) || self.runtime == 'hyperlight'",
 	"self.runtime != 'hyperlight' || has(self.helperImage)",
 	"!has(self.zygote.registry) || self.runtime != 'hyperlight' || has(self.zygote.sealKeySecretName)",
+	"!has(self.endpointMode) || self.endpointMode != 'handoff' || self.runtime != 'gvisor'",
+	"(has(self.endpointMode) && self.endpointMode == 'handoff') == (has(oldSelf.endpointMode) && oldSelf.endpointMode == 'handoff')",
 }
 
 // warmRule is the CEL rule on spec.fibers.
@@ -279,6 +281,16 @@ func TestCapacityGrantSchema(t *testing.T) {
 		{
 			name:      "runtime has no default",
 			path:      "spec.runtime",
+			noDefault: true,
+		},
+		{
+			name: "endpointMode is direct or handoff",
+			path: "spec.endpointMode",
+			enum: []string{"direct", "handoff"},
+		},
+		{
+			name:      "endpointMode has no default",
+			path:      "spec.endpointMode",
 			noDefault: true,
 		},
 		{

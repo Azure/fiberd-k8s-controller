@@ -57,6 +57,19 @@ spec:
                   to no caller, so a grant needs one.
                 pattern: ^[A-Za-z0-9_-]{43}$
                 type: string
+              endpointMode:
+                description: |-
+                  endpointMode selects how callers reach the grant's fibers: direct or handoff. Unset
+                  means direct. The effective mode cannot change after creation.
+                  In handoff mode fiberd listens on port 8485, routes each caller's TLS
+                  connection by server name and hands the socket off (the fiber terminates TLS on proc
+                  and runc, and the host helper terminates TLS outside guest memory on hyperlight).
+                  Runtime gvisor does not support handoff, and runtime hyperlight needs a fiberd image
+                  with Hyperlight handoff support and a helper whose --version advertises handoff.
+                enum:
+                - direct
+                - handoff
+                type: string
               fibers:
                 description: fibers bounds how many fibers the grant may hold.
                 properties:
@@ -9139,6 +9152,16 @@ spec:
               reason: FieldValueRequired
               rule: '!has(self.zygote.registry) || self.runtime != ''hyperlight''
                 || has(self.zygote.sealKeySecretName)'
+            - fieldPath: .endpointMode
+              message: endpointMode handoff is not supported on runtime gvisor
+              reason: FieldValueForbidden
+              rule: '!has(self.endpointMode) || self.endpointMode != ''handoff'' ||
+                self.runtime != ''gvisor'''
+            - fieldPath: .endpointMode
+              message: endpointMode is immutable
+              reason: FieldValueForbidden
+              rule: (has(self.endpointMode) && self.endpointMode == 'handoff') ==
+                (has(oldSelf.endpointMode) && oldSelf.endpointMode == 'handoff')
           status:
             description: status is the observed state of the grant.
             properties:

@@ -125,6 +125,8 @@ func TestHashSensitive(t *testing.T) {
 		{name: "runtime", mod: func(cg *v1alpha1.CapacityGrant) { cg.Spec.Runtime = v1alpha1.RuntimeRunc }, wantChange: true},
 		{name: "image", image: "ghcr.io/azure/fiberd:v0.5.0", wantChange: true},
 		{name: "helper image", mod: func(cg *v1alpha1.CapacityGrant) { cg.Spec.HelperImage = testHelperImage }, wantChange: true},
+		{name: "endpoint mode handoff", mod: func(cg *v1alpha1.CapacityGrant) { cg.Spec.EndpointMode = v1alpha1.EndpointModeHandoff }, wantChange: true},
+		{name: "endpoint mode direct matches unset", mod: func(cg *v1alpha1.CapacityGrant) { cg.Spec.EndpointMode = v1alpha1.EndpointModeDirect }},
 		{name: "template label", mod: func(cg *v1alpha1.CapacityGrant) { cg.Spec.PodTemplate.Labels["tier"] = "edge" }, wantChange: true},
 		{
 			name:       "template annotation",

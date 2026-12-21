@@ -422,6 +422,25 @@ func TestReconcile(t *testing.T) {
 			wantMessage: `spec.runtime: Unsupported value: "kvm"`,
 		},
 		{
+			// issuer.ValidateSpec and podtemplate.Build both refuse handoff on
+			// gvisor, in the same words.
+			name: "handoff on gvisor is listed once",
+			grant: testGrant(func(cg *v1alpha1.CapacityGrant) {
+				cg.Spec.Runtime = v1alpha1.RuntimeGvisor
+				cg.Spec.EndpointMode = v1alpha1.EndpointModeHandoff
+			}),
+			wantObserves: 1,
+			wantPatches:  1,
+			wantStatus: &v1alpha1.CapacityGrantStatus{
+				ObservedGeneration: 3,
+				Conditions: []metav1.Condition{
+					cond(v1alpha1.ConditionReady, metav1.ConditionFalse, v1alpha1.ReasonInvalidSpec, "", later),
+					cond(v1alpha1.ConditionProgressing, metav1.ConditionUnknown, v1alpha1.ReasonInvalidSpec, "", later),
+				},
+			},
+			wantMessage: "spec.endpointMode: Forbidden: endpointMode handoff is not supported on runtime gvisor.",
+		},
+		{
 			name:         "several faults read as separate sentences",
 			grant:        testGrant(withoutImage, func(cg *v1alpha1.CapacityGrant) { cg.Spec.Fibers.Max = 0 }),
 			wantObserves: 1,

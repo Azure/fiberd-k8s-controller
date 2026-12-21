@@ -29,11 +29,28 @@ func RuntimeLabel(rt Runtime) string {
 	return LabelRuntimePrefix + string(rt)
 }
 
+// EndpointMode is how callers reach a grant's fibers.
+//
+// +enum
+// +kubebuilder:validation:Enum=direct;handoff
+type EndpointMode string
+
+const (
+	// EndpointModeDirect serves each fiber on its own endpoint.
+	EndpointModeDirect EndpointMode = "direct"
+	// EndpointModeHandoff accepts caller TLS connections on fiberd's handoff listener,
+	// routes them by server name and hands each socket off (to the fiber on proc and runc,
+	// or to the host helper on hyperlight).
+	EndpointModeHandoff EndpointMode = "handoff"
+)
+
 // CapacityGrantSpec describes the capacity a tenant asks for and the Pod that holds it.
 //
 // +kubebuilder:validation:XValidation:rule="!has(self.helperImage) || self.runtime == 'hyperlight'",message="helperImage is allowed only for runtime hyperlight",fieldPath=".helperImage",reason="FieldValueForbidden"
 // +kubebuilder:validation:XValidation:rule="self.runtime != 'hyperlight' || has(self.helperImage)",message="runtime hyperlight needs helperImage, fiberd does not start without its helper",fieldPath=".helperImage",reason="FieldValueRequired"
 // +kubebuilder:validation:XValidation:rule="!has(self.zygote.registry) || self.runtime != 'hyperlight' || has(self.zygote.sealKeySecretName)",message="runtime hyperlight with zygote.registry needs zygote.sealKeySecretName, the pulled snapshot is sealed",fieldPath=".zygote.sealKeySecretName",reason="FieldValueRequired"
+// +kubebuilder:validation:XValidation:rule="!has(self.endpointMode) || self.endpointMode != 'handoff' || self.runtime != 'gvisor'",message="endpointMode handoff is not supported on runtime gvisor",fieldPath=".endpointMode",reason="FieldValueForbidden"
+// +kubebuilder:validation:XValidation:rule="(has(self.endpointMode) && self.endpointMode == 'handoff') == (has(oldSelf.endpointMode) && oldSelf.endpointMode == 'handoff')",message="endpointMode is immutable",fieldPath=".endpointMode",reason="FieldValueForbidden"
 type CapacityGrantSpec struct {
 	// zygote is the program every fiber of the grant is cloned from.
 	// +required
@@ -79,6 +96,16 @@ type CapacityGrantSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=456
 	HelperImage string `json:"helperImage,omitempty"`
+
+	// endpointMode selects how callers reach the grant's fibers: direct or handoff. Unset
+	// means direct. The effective mode cannot change after creation.
+	// In handoff mode fiberd listens on port 8485, routes each caller's TLS
+	// connection by server name and hands the socket off (the fiber terminates TLS on proc
+	// and runc, and the host helper terminates TLS outside guest memory on hyperlight).
+	// Runtime gvisor does not support handoff, and runtime hyperlight needs a fiberd image
+	// with Hyperlight handoff support and a helper whose --version advertises handoff.
+	// +optional
+	EndpointMode EndpointMode `json:"endpointMode,omitempty"`
 
 	// podTemplate is the template of the grant Pod, written as in a Deployment.
 	// It holds exactly one container named fiberd.

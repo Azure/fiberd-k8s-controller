@@ -75,6 +75,8 @@ func GrantFromSpec(cg *v1alpha1.CapacityGrant, pod PodIdentity, exception bool, 
 	errs = append(errs, budgetErrs...)
 	isolation, rtErrs := isolationFor(specPath.Child("runtime"), spec.Runtime, exception)
 	errs = append(errs, rtErrs...)
+	endpointMode, emErrs := endpointModeFor(specPath.Child("endpointMode"), spec.Runtime, spec.EndpointMode)
+	errs = append(errs, emErrs...)
 	// fiberd measures the lease from the iat claim, and both claims hold
 	// whole seconds. A fractional lease can then come out one second
 	// longer than a home's MaxLease equal to it.
@@ -103,7 +105,7 @@ func GrantFromSpec(cg *v1alpha1.CapacityGrant, pod PodIdentity, exception bool, 
 		Policy: core.Policy{
 			Durability:   core.BestEffort,
 			Isolation:    isolation,
-			EndpointMode: core.EndpointDirect,
+			EndpointMode: endpointMode,
 		},
 		CallerThumbprint: spec.CallerThumbprint,
 	}
@@ -180,6 +182,25 @@ func isolationFor(fld *field.Path, r v1alpha1.Runtime, exception bool) (core.Iso
 	default:
 		return core.IsolationUnspecified, field.ErrorList{field.NotSupported(fld, r, []v1alpha1.Runtime{
 			v1alpha1.RuntimeProc, v1alpha1.RuntimeRunc, v1alpha1.RuntimeGvisor, v1alpha1.RuntimeHyperlight,
+		})}
+	}
+}
+
+// endpointModeFor maps m to fiberd's endpoint mode. Unset means direct.
+// Runtime gvisor has no handoff support, and podtemplate.Build repeats both
+// checks in the same words.
+func endpointModeFor(fld *field.Path, rt v1alpha1.Runtime, m v1alpha1.EndpointMode) (core.EndpointMode, field.ErrorList) {
+	switch m {
+	case "", v1alpha1.EndpointModeDirect:
+		return core.EndpointDirect, nil
+	case v1alpha1.EndpointModeHandoff:
+		if rt == v1alpha1.RuntimeGvisor {
+			return core.EndpointDirect, field.ErrorList{field.Forbidden(fld, "endpointMode handoff is not supported on runtime gvisor")}
+		}
+		return core.EndpointHandoff, nil
+	default:
+		return core.EndpointDirect, field.ErrorList{field.NotSupported(fld, m, []v1alpha1.EndpointMode{
+			v1alpha1.EndpointModeDirect, v1alpha1.EndpointModeHandoff,
 		})}
 	}
 }
