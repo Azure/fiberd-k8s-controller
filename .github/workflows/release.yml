@@ -294,7 +294,13 @@ jobs:
         run: |
           source hack/release/lib.sh
           helm registry login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin <<<"${GH_TOKEN}"
-          helm push "${RUNNER_TEMP}/assets/${CHART_NAME}-${VERSION}.tgz" "oci://${CHART%/*}"
+          # GHCR can miss a manifest it has just taken, and helm then fails to
+          # tag it, so the push is tried again.
+          for attempt in 1 2 3 4 5; do
+            helm push "${RUNNER_TEMP}/assets/${CHART_NAME}-${VERSION}.tgz" "oci://${CHART%/*}" && break
+            [[ "${attempt}" -lt 5 ]] || die "helm push failed ${attempt} times"
+            sleep "$((attempt * 10))"
+          done
           helm registry logout ghcr.io
           digest="$(crane digest "${CHART}:${VERSION}")"
           check_digest "${digest}"
